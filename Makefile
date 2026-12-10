@@ -3,16 +3,24 @@ CXX ?= c++
 CXXFLAGS ?= -std=c++17 -Wall -Wextra -Wpedantic -O2
 SEMANTIC_SOURCES := $(wildcard src/semantic/*.cpp)
 SEMANTIC_HEADERS := $(wildcard src/semantic/*.hpp)
-CPP_SOURCES := src/main.cpp src/frontend.cpp src/backend.cpp $(SEMANTIC_SOURCES)
+IR_SOURCES := $(wildcard src/ir/*.cpp)
+IR_HEADERS := $(wildcard src/ir/*.hpp)
+CPP_SOURCES := src/main.cpp src/frontend.cpp src/backend.cpp $(SEMANTIC_SOURCES) $(IR_SOURCES)
 CPP_OBJECTS := $(patsubst %.cpp,build/%.o,$(CPP_SOURCES))
 TARGET := build/rolang
 SEMANTIC_TEST_TARGET := build/semantic_tests
 RUNTIME_TEST_TARGET := build/runtime_tests
+IR_TEST_TARGET := build/ir_tests
 SEMANTIC_TEST_OBJECTS := \
 	build/tests/semantic_tests.o \
 	build/src/frontend.o \
 	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES))
 RUNTIME_TEST_OBJECTS := build/tests/runtime_tests.o build/src/frontend.o build/src/backend.o
+IR_TEST_OBJECTS := \
+	build/tests/ir_tests.o \
+	build/src/frontend.o \
+	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
+	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES))
 
 .PHONY: all clean test
 all: $(TARGET)
@@ -26,15 +34,19 @@ $(SEMANTIC_TEST_TARGET): $(SEMANTIC_TEST_OBJECTS)
 $(RUNTIME_TEST_TARGET): $(RUNTIME_TEST_OBJECTS)
 	$(CXX) $(CXXFLAGS) -Isrc $(RUNTIME_TEST_OBJECTS) -o $@
 
-build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS)
+$(IR_TEST_TARGET): $(IR_TEST_OBJECTS)
+	$(CXX) $(CXXFLAGS) -Isrc $(IR_TEST_OBJECTS) -o $@
+
+build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
 
 clean:
 	rm -rf build
 
-test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET)
+test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET)
 	sh ./tests/smoke.sh ./$(TARGET)
 	python3 tests/test_cpp.py ./$(TARGET)
 	./$(SEMANTIC_TEST_TARGET)
 	./$(RUNTIME_TEST_TARGET)
+	./$(IR_TEST_TARGET)

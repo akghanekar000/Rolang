@@ -113,7 +113,7 @@ Type TypeChecker::check_binary(const Node& operation, Type left, Type right) {
         }
     } else if (operation.text == "<" || operation.text == "<=" ||
                operation.text == ">" || operation.text == ">=") {
-        if (dynamic) return type(TypeKind::Dynamic);
+        if (dynamic) return type(TypeKind::Bool);
         if (is_numeric(left.kind) && is_numeric(right.kind)) return type(TypeKind::Bool);
     } else {
         throw std::logic_error("unknown binary operator in AST");

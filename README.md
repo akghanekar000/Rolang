@@ -1,6 +1,6 @@
 # Rolang and Rolange
 
-Rolang is a small, dynamically typed, Python-inspired language. Rolange is its compiler toolchain, implemented in C++17 (with C-compatible concepts where useful): an indentation-aware lexer, recursive-descent/Pratt parser, AST, bytecode compiler, and stack virtual machine.
+Rolang is a small, dynamically typed, Python-inspired language. Rolange is its compiler toolchain, implemented in C++17 (with C-compatible concepts where useful): an indentation-aware lexer, recursive-descent/Pratt parser, AST, semantic analyzer, IR inspection path, bytecode compiler, and stack virtual machine.
 
 This is an evolving language implementation, not Python itself and not yet a production optimizing or native-code compiler. C++ is used for the compiler/runtime implementation; Rolang source programs use `.rol` files.
 
@@ -13,12 +13,13 @@ make
 ./build/rolang check examples/hello.rol
 ./build/rolang tokens examples/hello.rol
 ./build/rolang ast examples/hello.rol
+./build/rolang ir examples/hello.rol
 ./build/rolang compile examples/hello.rol -o hello.rbc
 ./build/rolang run examples/hello.rol
 make test
 ```
 
-`compile` writes a readable, versioned bytecode listing. `run` currently compiles source in memory and executes it in the Rolange VM; loading serialized bytecode files and native machine-code generation are future backend work.
+`ir` runs semantic validation and prints the generated intermediate representation, including functions, basic blocks, typed values, and control flow. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; IR inspection does not replace that bytecode path, and native machine-code generation is future backend work.
 
 ## Example
 
@@ -44,8 +45,9 @@ The runtime value and type architecture record is in
 
 - `src/frontend.cpp`: source-position-aware lexer with `NEWLINE`, `INDENT`, and `DEDENT`; AST and parser.
 - `src/frontend.hpp`: tokens and AST interface.
+- `src/ir/`: typed IR data model, AST lowering, and IR formatter.
 - `src/backend.cpp`: AST-to-bytecode compiler, readable bytecode emitter, and bytecode VM.
 - `src/backend.hpp`: bytecode and runtime interface.
-- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `compile`, `run`).
+- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `ir`, `compile`, `run`).
 
 The existing `src/*.c` and `rolange.py` are early prototypes retained for history/reference; the Makefile builds the C++17 implementation above. Run the C++ compiler smoke and regression tests with `make test` (requires Python 3 for the test runner).

@@ -190,6 +190,31 @@ print(choose())
         )
         self.assertRegex(result.stderr, r"program\.rol:1:1: note: function declared here")
 
+    def test_ir_command_lowers_source_into_typed_functions_and_control_flow(self):
+        source = """\
+def add(left, right):
+    if left < right:
+        return left + right
+    return left - right
+value = add(2, 3)
+while value > 0:
+    value = value - 1
+print(value)
+"""
+        result = self.run_source(source, "ir")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("function @<module>#0()", result.stdout)
+        self.assertIn("function @add#1(%left:dynamic, %right:dynamic)", result.stdout)
+        self.assertIn("const i64 2", result.stdout)
+        self.assertIn("binary '<'", result.stdout)
+        self.assertIn("make_function @add#1", result.stdout)
+        self.assertIn("br.truthy", result.stdout)
+        self.assertIn(" = call ", result.stdout)
+        self.assertIn("ret ", result.stdout)
+
+    def test_ir_command_reports_semantic_errors(self):
+        self.assert_fails("print(True + 1)\n", "semantic error[invalid-operator]", "ir")
+
     def test_check_accepts_nested_functions_and_valid_variable_usage(self):
         result = self.run_source(
             "value = 3\n"

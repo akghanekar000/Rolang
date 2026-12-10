@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include "ir/ir.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
 #include <fstream>
@@ -20,7 +21,21 @@ static void write_file(const std::string& path, const std::string& data) {
 }
 static void usage() {
     std::cerr << "Rolange C++ compiler\n"
-              << "usage: rolang <tokens|ast|check|compile|run> source.rol [-o output]\n";
+              << "usage: rolang <tokens|ast|check|ir|compile|run> source.rol [-o output]\n";
+}
+static bool report_semantic_errors(const semantics::AnalysisResult& result) {
+    if (!result.has_errors()) return false;
+    for(const auto& diagnostic:result.diagnostics) {
+        std::cerr<<diagnostic.location.source_name<<":"<<diagnostic.location.line<<":"
+                 <<diagnostic.location.column<<": semantic error["
+                 <<semantics::diagnostic_code_name(diagnostic.code)<<"]: "
+                 <<diagnostic.message<<"\n";
+        for(const auto& related:diagnostic.related) {
+            std::cerr<<related.location.source_name<<":"<<related.location.line<<":"
+                     <<related.location.column<<": note: "<<related.message<<"\n";
+        }
+    }
+    return true;
 }
 int main(int argc, char** argv) {
     if (argc < 3) { usage(); return 2; }
@@ -39,22 +54,17 @@ int main(int argc, char** argv) {
                 semantics::AnalysisOptions options;
                 options.source_name=source_path;
                 const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
-                if(result.has_errors()) {
-                    for(const auto& diagnostic:result.diagnostics) {
-                        std::cerr<<diagnostic.location.source_name<<":"<<diagnostic.location.line<<":"
-                                 <<diagnostic.location.column<<": semantic error["
-                                 <<semantics::diagnostic_code_name(diagnostic.code)<<"]: "
-                                 <<diagnostic.message<<"\n";
-                        for(const auto& related:diagnostic.related) {
-                            std::cerr<<related.location.source_name<<":"<<related.location.line<<":"
-                                     <<related.location.column<<": note: "<<related.message<<"\n";
-                        }
-                    }
-                    return 1;
-                }
+                if(report_semantic_errors(result)) return 1;
                 std::cout<<source_path<<": syntax OK\n";
             }
             else if(command=="ast") std::cout<<ast_to_string(tree);
+            else if(command=="ir") {
+                semantics::AnalysisOptions options;
+                options.source_name=source_path;
+                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
+                if(report_semantic_errors(result)) return 1;
+                std::cout<<ir::format(ir::lower(tree,result,source_path));
+            }
             else if(command=="compile") {
                 Code code=compile(tree); std::string dest=output_path.empty()?source_path+".rbc":output_path;
                 write_file(dest,disassemble(code)); std::cout<<"compiled "<<source_path<<" -> "<<dest<<"\n";
