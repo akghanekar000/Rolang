@@ -214,6 +214,11 @@ Function, and built-in-function values:
 | User-defined function | Function value |
 | `print` when not shadowed | Built-in function value |
 
+Float64 uses IEEE 754 binary64; the C++ build rejects platforms whose
+`double` does not provide that format. Float64 display retains the existing
+15-significant-digit formatting, which can hide distinctions in printed
+values but does not change stored values or comparisons.
+
 The source spelling `-9223372036854775808` is accepted as the minimum Int64;
 positive integer literals above `9223372036854775807` are rejected. Boolean
 values remain accepted by numeric operators as `True = 1` and `False = 0`.
@@ -230,12 +235,13 @@ Non-finite Float64 results fail. These rules are **implemented and tested**.
 
 Equality preserves the established numeric compatibility: Int64, Float64, and
 Boolean values compare numerically, so `True == 1` and `1 == 1.0` are true.
-Int64-to-Float64 equality uses the Float64 conversion and can therefore lose
-precision for large integers. Non-numeric different types compare unequal;
-same-type strings and Null compare by value, and functions by identity.
-Ordering accepts numeric operands (including Booleans). These semantics are
-**implemented and tested**, but remain subject to the language decision
-register rather than constituting approval of a normative V1 contract.
+Int64-versus-Float64 equality and ordering compare the exact represented
+values without converting the Int64 to Float64, including at the signed
+64-bit boundaries. Non-numeric different types compare unequal; same-type
+strings and Null compare by value, and functions by identity. Ordering accepts
+numeric operands (including Booleans). These semantics are **implemented and
+tested**, but remain subject to the language decision register rather than
+constituting approval of a normative V1 contract.
 
 **Invalid at runtime**:
 
@@ -254,7 +260,9 @@ retains `fmod` behavior (remainder sign follows the dividend). Both division
 operators and `%` reject a zero divisor. Int64 `**` with a nonnegative Int64
 exponent returns checked Int64; a negative Int64 exponent or any Float64
 operand returns Float64. Unary integer negation and Int64 arithmetic are
-checked. Non-finite Float64 results raise a runtime error. These choices are
+checked. `INT64_MIN % -1` returns zero without evaluating an overflowing
+signed division. Non-finite Float64 results raise a runtime error; non-finite
+Float64 values cannot be constructed in the runtime. These choices are
 **implemented and tested**; see [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md)
 for choices that remain subject to language-design approval.
 

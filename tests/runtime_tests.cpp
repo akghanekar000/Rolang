@@ -85,14 +85,63 @@ void test_comparisons_booleans_strings_null_and_calls() {
         "    return\n"
         "print(empty())\n");
     require(output == std::vector<std::string>{
-        "True True True", "True True", "2", "True", "rolang", "None True True",
+        "True True True", "True True", "2", "False", "rolang", "None True True",
         "42", "True False", "None"},
         "runtime value behavior or function return value was incorrect");
+}
+
+void test_exact_mixed_numeric_comparisons() {
+    const auto output = run(
+        "print(9007199254740993 == 9007199254740992.0)\n"
+        "print(9007199254740993 > 9007199254740992.0)\n"
+        "print(-9007199254740993 < -9007199254740992.0)\n"
+        "print(9223372036854775807 < 9223372036854775808.0)\n"
+        "print(9223372036854775807 == 9223372036854775807.0)\n"
+        "print(9223372036854775807 > 9223372036854774784.0)\n"
+        "print(-9223372036854775808 == -9223372036854775808.0)\n"
+        "print(-9223372036854775808 > -9223372036854777856.0)\n"
+        "print(1 < 1.5, 2 > 1.5, -1 > -1.5)\n"
+        "print(0 == -0.0, 0 <= -0.0, 0 >= -0.0)\n"
+        "print(9007199254740993 >= 9007199254740992.0, 9007199254740992 <= 9007199254740992.0)\n"
+        "print(-9223372036854775808 / -1 == 9223372036854775808.0)\n");
+    require(output == std::vector<std::string>{
+        "False", "True", "True", "True", "False", "True", "True", "True",
+        "True True True", "True True True", "True True", "True"},
+        "mixed Int64/Float64 comparison lost precision or mishandled boundaries");
+}
+
+void test_float_edges_and_non_finite_values() {
+    const auto output = run(
+        "print(-1.25, 1.25)\n"
+        "print(5e-324 > 0.0, 1e308 < 1.7e308)\n"
+        "print(-0.0, -0.0 == 0.0, not -0.0)\n"
+        "print(-5.5 % 2.0, 5.5 % -2.0)\n"
+        "print(-7.5 // 2.0, 7.5 // -2.0)\n");
+    require(output == std::vector<std::string>{
+        "-1.25 1.25", "True True", "-0 True True", "-1.5 1.5", "-4 -4"},
+        "Float64 edge behavior did not match the documented policy");
+
+    for (double non_finite : {
+             std::numeric_limits<double>::infinity(),
+             -std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()}) {
+        bool rejected = false;
+        try {
+            (void)rolang::Value::float64(non_finite);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        require(rejected, "non-finite Float64 value entered the runtime");
+    }
 }
 
 void test_checked_errors() {
     require_error("print(9223372036854775807 + 1)\n", "integer overflow");
     require_error("print(-9223372036854775808 - 1)\n", "integer overflow");
+    require_error("print(-9223372036854775808 + -1)\n", "integer overflow");
+    require_error("print(9223372036854775807 - -1)\n", "integer overflow");
+    require_error("print(-9223372036854775808 * -1)\n", "integer overflow");
+    require_error("print(-9223372036854775808 * 2)\n", "integer overflow");
     require_error("print(-(-9223372036854775808))\n", "integer overflow");
     require_error("print(3037000500 * 3037000500)\n", "integer overflow");
     require_error("print(2 ** 63)\n", "integer overflow");
@@ -102,6 +151,17 @@ void test_checked_errors() {
     require_error("print(-9223372036854775808 // -1)\n", "integer overflow");
     require_error("print(9223372036854775808)\n", "integer literal out of range");
     require_error("print(1e308 * 1e308)\n", "arithmetic result is not finite");
+    require_error("print(0 ** -1)\n", "arithmetic result is not finite");
+    require_error("print((-1.0) ** 0.5)\n", "arithmetic result is not finite");
+
+    const auto boundary_results = run(
+        "print(-9223372036854775808 % -1)\n"
+        "print(-7 // 3, 7 // -3, -7 // -3)\n"
+        "print(-7 % 3, 7 % -3, -7 % -3)\n"
+        "print(2 ** -1, 1 ** -20)\n");
+    require(boundary_results == std::vector<std::string>{
+        "0", "-3 -3 2", "2 -2 -1", "0.5 1"},
+        "integer division, modulo, or negative exponent boundary behavior was incorrect");
 }
 
 } // namespace
@@ -111,6 +171,8 @@ int main() {
         test_compiled_literal_tags();
         test_numeric_runtime_operations();
         test_comparisons_booleans_strings_null_and_calls();
+        test_exact_mixed_numeric_comparisons();
+        test_float_edges_and_non_finite_values();
         test_checked_errors();
     } catch (const std::exception& error) {
         std::cerr << "runtime test failure: " << error.what() << '\n';

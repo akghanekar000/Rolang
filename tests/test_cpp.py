@@ -276,6 +276,97 @@ print(2 ** 10, 2 ** -2, 1 / 2)
         self.assert_fails("print(1 // 0)\n", "division by zero")
         self.assert_fails("print(-9223372036854775808 // -1)\n", "integer overflow")
 
+    def test_exact_mixed_int_float_comparisons(self):
+        self.assert_runs(
+            """\
+print(9007199254740993 == 9007199254740992.0)
+print(9007199254740993 > 9007199254740992.0)
+print(-9007199254740993 < -9007199254740992.0)
+print(9223372036854775807 < 9223372036854775808.0)
+print(9223372036854775807 == 9223372036854775807.0)
+print(9223372036854775807 > 9223372036854774784.0)
+print(-9223372036854775808 == -9223372036854775808.0)
+print(-9223372036854775808 > -9223372036854777856.0)
+print(1 < 1.5, 2 > 1.5, -1 > -1.5)
+print(0 == -0.0, 0 <= -0.0, 0 >= -0.0)
+print(9007199254740993 >= 9007199254740992.0, 9007199254740992 <= 9007199254740992.0)
+print(-9223372036854775808 / -1 == 9223372036854775808.0)
+""",
+            [
+                "False",
+                "True",
+                "True",
+                "True",
+                "False",
+                "True",
+                "True",
+                "True",
+                "True True True",
+                "True True True",
+                "True True",
+                "True",
+            ],
+        )
+
+    def test_integer_arithmetic_boundary_errors_and_floor_rules(self):
+        self.assert_runs(
+            """\
+print(-9223372036854775808 % -1)
+print(-7 // 3, 7 // -3, -7 // -3)
+print(-7 % 3, 7 % -3, -7 % -3)
+print(2 ** -1, 1 ** -20)
+""",
+            ["0", "-3 -3 2", "2 -2 -1", "0.5 1"],
+        )
+        for expression in (
+            "9223372036854775807 + 1",
+            "-9223372036854775808 + -1",
+            "9223372036854775807 - -1",
+            "-9223372036854775808 - 1",
+            "-9223372036854775808 * -1",
+            "-9223372036854775808 * 2",
+            "3037000500 * 3037000500",
+            "-(-9223372036854775808)",
+            "2 ** 63",
+            "-9223372036854775808 // -1",
+        ):
+            with self.subTest(expression=expression):
+                self.assert_fails(f"print({expression})\n", "integer overflow")
+        self.assert_fails("print(1 // 0)\n", "division by zero")
+        self.assert_fails("print(1 % 0)\n", "modulo by zero")
+        self.assert_fails("print(0 ** -1)\n", "arithmetic result is not finite")
+
+    def test_float64_edges_and_runtime_errors(self):
+        self.assert_runs(
+            """\
+print(-1.25, 1.25)
+print(5e-324 > 0.0, 1e308 < 1.7e308)
+print(-0.0, -0.0 == 0.0, not -0.0)
+print(-5.5 % 2.0, 5.5 % -2.0)
+print(-7.5 // 2.0, 7.5 // -2.0)
+""",
+            [
+                "-1.25 1.25",
+                "True True",
+                "-0 True True",
+                "-1.5 1.5",
+                "-4 -4",
+            ],
+        )
+        for expression in (
+            "1e308 + 1e308",
+            "-1e308 - 1e308",
+            "1e308 * 1e308",
+            "1.0 / 0.0",
+            "(-1.0) ** 0.5",
+        ):
+            with self.subTest(expression=expression):
+                self.assert_fails(
+                    f"print({expression})\n",
+                    "division by zero" if expression == "1.0 / 0.0"
+                    else "arithmetic result is not finite",
+                )
+
     def test_supported_string_escapes(self):
         self.assert_runs(
             r'''print("quote: \" slash: \\")''' + "\n",

@@ -147,6 +147,63 @@ double numeric_value(const Value& value) {
     if (is_integer_like(value)) return static_cast<double>(integer_value(value));
     throw std::runtime_error("numeric operation requires numbers");
 }
+enum class NumericOrder { Less, Equal, Greater, Unordered };
+NumericOrder compare_integer_to_float(std::int64_t integer, double floating) {
+    static_assert(std::numeric_limits<double>::is_iec559 &&
+                      std::numeric_limits<double>::radix == 2 &&
+                      std::numeric_limits<double>::digits == 53 &&
+                      std::numeric_limits<double>::max_exponent == 1024,
+                  "Rolang Float64 requires IEEE 754 binary64");
+    if (std::isnan(floating)) return NumericOrder::Unordered;
+    if (std::isinf(floating))
+        return floating > 0.0 ? NumericOrder::Less : NumericOrder::Greater;
+
+    constexpr double int64_minimum = -0x1p63;
+    constexpr double int64_upper_bound = 0x1p63;
+    if (floating >= int64_upper_bound) return NumericOrder::Less;
+    if (floating < int64_minimum) return NumericOrder::Greater;
+
+    double integral_part = 0.0;
+    const double fractional_part = std::modf(floating, &integral_part);
+    const auto truncated = static_cast<std::int64_t>(integral_part);
+    if (integer < truncated) return NumericOrder::Less;
+    if (integer > truncated) return NumericOrder::Greater;
+    if (fractional_part > 0.0) return NumericOrder::Less;
+    if (fractional_part < 0.0) return NumericOrder::Greater;
+    return NumericOrder::Equal;
+}
+NumericOrder compare_numeric(const Value& left, const Value& right) {
+    const bool left_integer = is_integer_like(left);
+    const bool right_integer = is_integer_like(right);
+    if (left_integer && right_integer) {
+        const auto a = integer_value(left);
+        const auto b = integer_value(right);
+        if (a < b) return NumericOrder::Less;
+        if (a > b) return NumericOrder::Greater;
+        return NumericOrder::Equal;
+    }
+    if (left_integer) return compare_integer_to_float(integer_value(left), numeric_value(right));
+    if (right_integer) {
+        const NumericOrder reverse = compare_integer_to_float(integer_value(right), numeric_value(left));
+        if (reverse == NumericOrder::Less) return NumericOrder::Greater;
+        if (reverse == NumericOrder::Greater) return NumericOrder::Less;
+        return reverse;
+    }
+
+    const double a = numeric_value(left);
+    const double b = numeric_value(right);
+    if (std::isnan(a) || std::isnan(b)) return NumericOrder::Unordered;
+    if (a < b) return NumericOrder::Less;
+    if (a > b) return NumericOrder::Greater;
+    return NumericOrder::Equal;
+}
+bool comparison_result(const std::string& op, NumericOrder order) {
+    if (order == NumericOrder::Unordered) return false;
+    if (op == "<") return order == NumericOrder::Less;
+    if (op == "<=") return order == NumericOrder::Less || order == NumericOrder::Equal;
+    if (op == ">") return order == NumericOrder::Greater;
+    return order == NumericOrder::Greater || order == NumericOrder::Equal;
+}
 double finite_result(double value) {
     if (!std::isfinite(value)) throw std::runtime_error("arithmetic result is not finite");
     return value;
@@ -247,11 +304,8 @@ bool ValueOperations::truthy(const Value& value) {
 }
 
 bool ValueOperations::equal(const Value& left, const Value& right) {
-    if (is_numeric(left) && is_numeric(right)) {
-        if (is_integer_like(left) && is_integer_like(right))
-            return integer_value(left) == integer_value(right);
-        return numeric_value(left) == numeric_value(right);
-    }
+    if (is_numeric(left) && is_numeric(right))
+        return compare_numeric(left, right) == NumericOrder::Equal;
     if (left.type() != right.type()) return false;
     switch (left.type()) {
         case ValueType::Null: return true;
@@ -308,20 +362,7 @@ Value ValueOperations::binary(const std::string& op, const Value& left, const Va
     if (op == "<" || op == "<=" || op == ">" || op == ">=") {
         if (!is_numeric(left) || !is_numeric(right))
             throw std::runtime_error("numeric operation requires numbers");
-        int comparison;
-        if (is_integer_like(left) && is_integer_like(right)) {
-            const auto a = integer_value(left);
-            const auto b = integer_value(right);
-            comparison = a < b ? -1 : a > b ? 1 : 0;
-        } else {
-            const double a = numeric_value(left);
-            const double b = numeric_value(right);
-            comparison = a < b ? -1 : a > b ? 1 : 0;
-        }
-        if (op == "<") return Value::boolean(comparison < 0);
-        if (op == "<=") return Value::boolean(comparison <= 0);
-        if (op == ">") return Value::boolean(comparison > 0);
-        return Value::boolean(comparison >= 0);
+        return Value::boolean(comparison_result(op, compare_numeric(left, right)));
     }
     if (!is_numeric(left) || !is_numeric(right))
         throw std::runtime_error("numeric operation requires numbers");

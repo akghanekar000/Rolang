@@ -242,8 +242,8 @@ The preferred integer representation is signed 64-bit, but the width,
 overflow behavior, mixed integer/float arithmetic, and integer power rules
 require approval before they become normative. The proposal is checked
 overflow for signed 64-bit integer operations and promotion of mixed
-integer/float arithmetic to float. These choices must not be inferred from
-the current all-`double` implementation. If signed 64-bit is approved, the
+integer/float arithmetic to float. These recommendations are not normative
+merely because Phase 2B implements them. If signed 64-bit is approved, the
 minimum value `-9223372036854775808` is representable; its magnitude is
 accepted only as the operand of unary minus.
 
@@ -267,20 +267,21 @@ rounded or wrapped.
 
 **Reasoning.** Distinct types prevent large integer values from silently
 losing precision and let integer-oriented programs retain exact results.
-Explicit rules are required because the current implementation converts all
-numeric literals and results to `double`.
+The Phase 2B C++ runtime now keeps integer literals and Int64 results as
+Int64. Mixed arithmetic still promotes to Float64 and can lose precision;
+the exact mixed comparison path avoids that loss for equality and ordering.
 
-**Implementation changes.** Preserve numeric token spelling or add a
-numeric-kind tag; parse and range-check integer literals separately; extend
-AST/runtime values with an integer alternative; define arithmetic,
-comparison, formatting, and overflow behavior without changing C++17 or
-adding dependencies.
+**Implementation status.** Numeric token tags, Int64 AST/runtime values,
+range checks, checked integer arithmetic, and exact mixed comparisons are
+implemented in the active C++17 compiler. The remaining work is to approve
+the observable rules and test them as a V1 contract, not to add a parallel
+numeric implementation.
 
-**Compatibility risk.** Existing integer-looking literals currently produce
-`double`; integer division, formatting, overflow, and comparisons may change.
-Programs relying on floating behavior from integer-looking literals or
-Boolean numeric coercion are especially at risk. Boolean arithmetic is
-proposed to be rejected; this also requires approval.
+**Compatibility risk.** The current C++ runtime already distinguishes
+integer-looking literals from Float64 literals. V1 approval is still needed
+for checked overflow, mixed arithmetic precision, integer powers, Boolean
+numeric behavior, ordering, and display. Boolean arithmetic is proposed to
+be rejected; this requires approval before implementation.
 
 **Necessary tests.** Literal classification including decimal/exponent
 forms; min/max and out-of-range literals; checked overflow; integer and float
@@ -563,9 +564,10 @@ step in the C++17 codebase and preserve unrelated existing functionality.
 2. **Specify and implement name binding.** Add `global` syntax, function-level
    binding analysis, local-before-assignment errors, and explicit global
    stores. Add focused parser/compiler/VM regressions.
-3. **Add integer values.** Extend tokens, AST, bytecode constants, runtime
-   values, arithmetic, formatting, comparisons, and tests according to the
-   approved numeric rules. Preserve float behavior unless explicitly changed.
+3. **Finalize numeric conformance.** Resolve the approval gates for the
+   existing Int64/Float64 runtime, then adjust implementation and tests only
+   where they differ from the approved rules. Preserve current Float64
+   behavior unless explicitly changed.
 4. **Add loop control.** Parse and compile `break`/`continue` with innermost
    loop targets and function-boundary validation; test nested loops and
    returns.
