@@ -233,8 +233,57 @@ print(None == "None")
 print(1 == "1")
 print(True == "True")
 print(True == 1)
+print(1 == 1.0)
+print(True == False)
 """,
-            ["False", "False", "False", "True"],
+            ["False", "False", "False", "False", "False", "False"],
+        )
+
+    def test_boolean_arithmetic_and_ordering_fail_at_runtime_and_check(self):
+        for expression in (
+            "True + 1",
+            "False - 1",
+            "True * 2",
+            "True / 2",
+            "True // 2",
+            "True % 2",
+            "True ** 2",
+            "-True",
+            "+False",
+            "True < 1",
+            "False >= False",
+        ):
+            with self.subTest(expression=expression):
+                self.assert_fails(f"print({expression})\n", "numeric operation requires numbers")
+
+        for source in (
+            "print(True + 1)\n",
+            "print(False - 1)\n",
+            "print(True * 2)\n",
+            "print(True / 2)\n",
+            "print(True // 2)\n",
+            "print(True % 2)\n",
+            "print(True ** 2)\n",
+            "print(-True)\n",
+            "print(+False)\n",
+            "print(True < 1)\n",
+            "print(False >= False)\n",
+        ):
+            with self.subTest(source=source):
+                self.assert_fails(source, "semantic error[invalid-operator]", "check")
+
+        self.assert_runs(
+            "value = True\nprint(value == True, value == 1)\n",
+            ["True False"],
+        )
+        self.assert_fails(
+            "value = True\nprint(value + 1)\n",
+            "numeric operation requires numbers",
+        )
+        self.assert_fails(
+            "value = True\nprint(value + 1)\n",
+            "semantic error[invalid-operator]",
+            "check",
         )
 
     def test_integer_float_runtime_arithmetic_and_boundaries(self):
@@ -299,10 +348,10 @@ print(-9223372036854775808 / -1 == 9223372036854775808.0)
                 "True",
                 "False",
                 "True",
-                "True",
+                "False",
                 "True",
                 "True True True",
-                "True True True",
+                "False True True",
                 "True True",
                 "True",
             ],
@@ -366,6 +415,20 @@ print(-7.5 // 2.0, 7.5 // -2.0)
                     "division by zero" if expression == "1.0 / 0.0"
                     else "arithmetic result is not finite",
                 )
+
+    def test_float64_display_is_shortest_round_trip(self):
+        self.assert_runs(
+            """\
+print(0.1, 1.2345678901234567, 5e-324)
+print(1.7976931348623157e308)
+print(-0.0)
+""",
+            [
+                "0.1 1.2345678901234567 5e-324",
+                "1.7976931348623157e+308",
+                "-0",
+            ],
+        )
 
     def test_supported_string_escapes(self):
         self.assert_runs(

@@ -2,10 +2,10 @@
 
 **Status: architecture record; Phase 2B runtime implementation is complete.**
 The initial implementation analysis below records the Phase 2A baseline, and
-the recommendations remain proposals rather than normative language approval.
-Current behavior is documented in [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), and
-implementation choices still awaiting language approval are tracked in
-[SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md).
+the recommendations are historical. Numeric rules approved in Phase 2E are
+documented in [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) and
+[SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md); other open decisions remain
+tracked in the register.
 
 ## 1. Current implementation analysis
 
@@ -220,15 +220,15 @@ Keep three concepts separate:
    Rolang `String`. No such conversion builtin currently exists.
 
 Do not use `display()` as an equality key, conversion operation, or
-serialization format. The existing numeric display uses 15 significant
-digits and is not specified as round-trip safe. Any format change requires
-compatibility review and tests.
+serialization format. The Phase 2A baseline used 15 significant digits; the
+current runtime uses deterministic shortest-round-trip Float64 formatting.
 
 ## 4. Numeric semantics
 
 The table separates observed behavior, an implementable proposal, and
-decisions still requiring approval. Proposed semantics here are not active
-language rules.
+decisions still requiring approval at the time of this Phase 2A architecture
+record. Numeric decisions were approved and implemented in Phase 2E; this
+table is historical rather than a current list of unresolved rules.
 
 | Topic | A. Existing implementation | B. Proposed direction | C. Unresolved approval |
 | --- | --- | --- | --- |

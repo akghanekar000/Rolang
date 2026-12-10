@@ -163,6 +163,7 @@ private:
     std::unordered_map<const Node*, SymbolId> resolved_names_;
     std::unordered_map<const Node*, SymbolId> known_call_targets_;
     std::unordered_map<const Node*, Type> inferred_types_;
+    std::unordered_map<ScopeId, std::unordered_map<SymbolId, Type>> known_types_;
     std::size_t function_depth_ = 0;
 
     BindingCandidate& candidate(ScopeId scope, const std::string& name, const Node& declaration) {
@@ -272,11 +273,14 @@ private:
                 (void)analyze_expression(statement.children[0]);
                 const ScopeId scope = scopes_.current_scope();
                 const auto before = known_functions_[scope];
+                const auto before_types = known_types_[scope];
                 analyze_statements(statement.children[1].children);
                 known_functions_[scope] = before;
+                known_types_[scope] = before_types;
                 if (statement.children.size() == 3)
                     analyze_statements(statement.children[2].children);
                 known_functions_[scope] = before;
+                known_types_[scope] = before_types;
                 forget_modified_bindings(scope, statement);
                 break;
             }
@@ -299,7 +303,10 @@ private:
             case NodeKind::Pass:
                 break;
             case NodeKind::Assign: {
-                (void)analyze_expression(statement.children[0]);
+                const Type assigned_type = analyze_expression(statement.children[0]);
+                const ScopeId scope = scopes_.current_scope();
+                if (const auto symbol = scopes_.lookup_local(statement.text))
+                    known_types_[scope][*symbol] = assigned_type;
                 known_functions_[scopes_.current_scope()].erase(statement.text);
                 break;
             }
@@ -345,7 +352,12 @@ private:
         std::unordered_set<std::string> names;
         collect_modified_names(control, names);
         auto& known = known_functions_[scope];
-        for (const std::string& name : names) known.erase(name);
+        auto& types = known_types_[scope];
+        for (const std::string& name : names) {
+            known.erase(name);
+            if (const auto symbol = scopes_.lookup_local(name))
+                types.erase(*symbol);
+        }
     }
 
     void collect_modified_names(const Node& node, std::unordered_set<std::string>& names) const {
@@ -406,6 +418,17 @@ private:
             auto known = known_scope->second.find(name.text);
             if (known != known_scope->second.end() && known->second == *symbol_id)
                 return {TypeKind::Function, *symbol_id};
+        }
+        if (const auto scope_types = known_types_.find(scopes_.current_scope());
+            scope_types != known_types_.end()) {
+            const auto known = scope_types->second.find(*symbol_id);
+            if (known != scope_types->second.end()) return known->second;
+        }
+        const ScopeId module_scope = scopes_.module_scope();
+        if (const auto scope_types = known_types_.find(module_scope);
+            scope_types != known_types_.end()) {
+            const auto known = scope_types->second.find(*symbol_id);
+            if (known != scope_types->second.end()) return known->second;
         }
         return {TypeKind::Dynamic, {}};
     }

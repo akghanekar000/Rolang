@@ -1,6 +1,8 @@
 # Rolang V1 Type System and Runtime Value Design
 
-**Status: design proposal; it does not change current compiler or VM behavior.**
+**Status: historical design proposal.** Its numeric recommendations were
+approved and implemented in Phase 2E; other proposals below remain subject to
+the current decision register.
 
 This document designs a foundation for Rolang's type system and runtime
 values. It is grounded in the active C++17 implementation described by
@@ -10,9 +12,10 @@ values. It is grounded in the active C++17 implementation described by
 `src/frontend.cpp` and `src/backend.cpp`; the C and Python implementations
 are retained prototypes and are not normative.
 
-Nothing in this document authorizes a behavior change. In particular, do not
-implement the numeric or equality recommendations until the corresponding
-approval decisions below are resolved.
+The [language specification](LANGUAGE_SPEC.md) and
+[decision register](SEMANTICS_DECISIONS.md) describe the current approved
+numeric behavior. The historical implementation observations below predate
+the tagged-value runtime and are not current behavior.
 
 ## Executive recommendation
 
@@ -32,7 +35,7 @@ approval decisions below are resolved.
    results annotate stable AST node IDs and inform bytecode/IR generation.
    Dynamic mode remains the default and does not require a compiler rewrite.
 
-## 1. Current implementation boundary
+## 1. Historical implementation boundary (pre-Phase 2B)
 
 The current frontend parses number spelling into a `double`; its AST numeric
 field is a `double`. The backend `Value` is:

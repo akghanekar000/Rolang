@@ -19,7 +19,7 @@ struct SourceLocation {
     int column = 1;
 };
 
-enum class TypeKind { Dynamic, Error, None, Bool, Number, String, Function };
+enum class TypeKind { Dynamic, Error, None, Bool, Int64, Float64, String, Function };
 
 struct Type {
     TypeKind kind = TypeKind::Dynamic;

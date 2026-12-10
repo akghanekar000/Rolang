@@ -96,7 +96,7 @@ void test_known_invalid_operation_location() {
     assert(result.diagnostics.size() == 1);
     const Diagnostic& diagnostic = result.diagnostics.front();
     assert(diagnostic.code == DiagnosticCode::InvalidOperator);
-    assert(diagnostic.message == "operator '-' does not accept String and Number");
+    assert(diagnostic.message == "operator '-' does not accept String and Int64");
     assert_location(diagnostic.location, "semantic_test.rol", 1, 11);
     assert(diagnostic.related.empty());
 }
@@ -139,11 +139,11 @@ void test_candidates_and_no_closure_capture() {
 
 void test_established_runtime_operator_rules_and_multiple_errors() {
     const AnalysisResult supported = analyze(
-        "print(True + 1)\n"
+        "print(True == False)\n"
         "print(1 == \"1\")\n"
         "def identity(value):\n"
         "    return value + \"s\"\n"
-        "identity(1)\n");
+        "identity(\"1\")\n");
     assert(supported.diagnostics.empty());
 
     const AnalysisResult multiple = analyze(
@@ -159,6 +159,53 @@ void test_established_runtime_operator_rules_and_multiple_errors() {
     assert_location(multiple.diagnostics[2].location, "semantic_test.rol", 3, 1);
 }
 
+void test_numeric_semantic_types_and_known_assignments() {
+    const AnalysisResult equality = analyze(
+        "print(1 == 1, 1 == 1.0, True == 1, True == False)\n");
+    assert(equality.diagnostics.empty());
+
+    const AnalysisResult bool_arithmetic = analyze("print(True + 1)\n");
+    assert(bool_arithmetic.diagnostics.size() == 1);
+    assert(bool_arithmetic.diagnostics.front().code == DiagnosticCode::InvalidOperator);
+    assert(bool_arithmetic.diagnostics.front().message ==
+           "operator '+' does not accept Bool and Int64");
+
+    const AnalysisResult bool_ordering = analyze("print(True < 1)\n");
+    assert(bool_ordering.diagnostics.size() == 1);
+    assert(bool_ordering.diagnostics.front().code == DiagnosticCode::InvalidOperator);
+    assert(bool_ordering.diagnostics.front().message ==
+           "operator '<' does not accept Bool and Int64");
+
+    const AnalysisResult assigned_bool = analyze(
+        "value = True\n"
+        "print(value + 1)\n");
+    assert(assigned_bool.diagnostics.size() == 1);
+    assert(assigned_bool.diagnostics.front().code == DiagnosticCode::InvalidOperator);
+    assert(assigned_bool.diagnostics.front().message ==
+           "operator '+' does not accept Bool and Int64");
+
+    const AnalysisResult branch_types = analyze(
+        "value = True\n"
+        "if True:\n"
+        "    value = 1\n"
+        "else:\n"
+        "    print(value + 1)\n");
+    assert(branch_types.diagnostics.size() == 1);
+    assert(branch_types.diagnostics.front().code == DiagnosticCode::InvalidOperator);
+    assert(branch_types.diagnostics.front().message ==
+           "operator '+' does not accept Bool and Int64");
+
+    const AnalysisResult negative_exponent = analyze("print(2 ** -1 + True)\n");
+    assert(negative_exponent.diagnostics.size() == 1);
+    assert(negative_exponent.diagnostics.front().message ==
+           "operator '+' does not accept Float64 and Bool");
+
+    const AnalysisResult unary_bool = analyze("print(-True)\n");
+    assert(unary_bool.diagnostics.size() == 1);
+    assert(unary_bool.diagnostics.front().message ==
+           "operator '-' does not accept Bool");
+}
+
 } // namespace
 
 int main() {
@@ -171,4 +218,5 @@ int main() {
     test_return_outside_function_on_constructed_ast();
     test_candidates_and_no_closure_capture();
     test_established_runtime_operator_rules_and_multiple_errors();
+    test_numeric_semantic_types_and_known_assignments();
 }

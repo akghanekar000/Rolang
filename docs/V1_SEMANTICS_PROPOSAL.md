@@ -1,12 +1,14 @@
 # Rolang Version 1 Semantics Proposal
 
-**Status: proposal for review; not an approved language contract.**
+**Status: proposal for remaining design areas; the numeric contract was
+approved and implemented in Phase 2E.**
 
 This document proposes Version 1 semantics based on the requested design
 preferences and the active C++17 implementation. It does not change or silently
 redefine compiler behavior. The [current implementation specification](LANGUAGE_SPEC.md)
 remains the factual description of what the compiler does today. Decisions
 marked **Approval required** need explicit agreement before implementation.
+Numeric decisions documented as approved below are no longer open gates.
 The [decision register](SEMANTICS_DECISIONS.md) summarizes those gates.
 
 The target remains the existing C++17 lexer, parser, AST, bytecode compiler,
@@ -229,7 +231,7 @@ for falsey/truthy combinations; `None`, both Booleans, positive/negative/zero
 numbers, empty/non-empty strings, and function values in conditions and
 Boolean expressions.
 
-### 5. Integer and floating-point values — **Approval required**
+### 5. Integer and floating-point values — **Approved and implemented**
 
 **Proposal.** Integers and floating-point values are distinct runtime types.
 A numeric literal without a decimal point or exponent is an integer; one with
@@ -238,14 +240,10 @@ different types). Integer operations should preserve integer results where
 defined and detect overflow. `/` produces a float. Float operations use
 finite IEEE-754 binary64 values; non-finite results remain runtime errors.
 
-The preferred integer representation is signed 64-bit, but the width,
-overflow behavior, mixed integer/float arithmetic, and integer power rules
-require approval before they become normative. The proposal is checked
-overflow for signed 64-bit integer operations and promotion of mixed
-integer/float arithmetic to float. These recommendations are not normative
-merely because Phase 2B implements them. If signed 64-bit is approved, the
-minimum value `-9223372036854775808` is representable; its magnitude is
-accepted only as the operand of unary minus.
+Int64 is signed 64-bit with checked overflow. Mixed Int64/Float64 arithmetic
+promotes to Float64 and may lose precision; mixed relational comparison is
+exact. Boolean is non-numeric. The minimum value `-9223372036854775808` is
+representable only through its unary-negative source spelling.
 
 Integer floor division and modulo are specified separately in Decision 11.
 
@@ -256,39 +254,35 @@ print(whole + 2)
 print(fraction + 0.5)
 ```
 
-**Invalid under the proposed signed 64-bit literal range:**
+**Invalid:**
 
 ```rol
 too_large = 9223372036854775808
 ```
 
-If signed 64-bit integers are approved, this literal is rejected rather than
-rounded or wrapped.
+This literal is rejected rather than rounded or wrapped.
 
 **Reasoning.** Distinct types prevent large integer values from silently
 losing precision and let integer-oriented programs retain exact results.
-The Phase 2B C++ runtime now keeps integer literals and Int64 results as
-Int64. Mixed arithmetic still promotes to Float64 and can lose precision;
-the exact mixed comparison path avoids that loss for equality and ordering.
+The C++ runtime keeps integer literals and Int64 results as Int64. Mixed
+arithmetic can lose precision; exact mixed comparison avoids that loss for
+relational operators. Equality instead requires matching types.
 
 **Implementation status.** Numeric token tags, Int64 AST/runtime values,
-range checks, checked integer arithmetic, and exact mixed comparisons are
-implemented in the active C++17 compiler. The remaining work is to approve
-the observable rules and test them as a V1 contract, not to add a parallel
-numeric implementation.
+range checks, checked integer arithmetic, exact mixed comparisons, nonnumeric
+Booleans, and shortest-round-trip Float64 display are implemented and covered
+by the active C++17 compiler tests.
 
-**Compatibility risk.** The current C++ runtime already distinguishes
-integer-looking literals from Float64 literals. V1 approval is still needed
-for checked overflow, mixed arithmetic precision, integer powers, Boolean
-numeric behavior, ordering, and display. Boolean arithmetic is proposed to
-be rejected; this requires approval before implementation.
+**Compatibility note.** This contract rejects Boolean arithmetic and ordering
+and makes cross-type equality false. Mixed arithmetic intentionally retains
+binary64 precision limits.
 
 **Necessary tests.** Literal classification including decimal/exponent
 forms; min/max and out-of-range literals; checked overflow; integer and float
 result types; `/`; approved mixed numeric rules; Boolean arithmetic;
 formatting; signed zero and non-finite float results.
 
-### 6. Type-aware equality — **Approval required**
+### 6. Type-aware equality — **Approved and implemented**
 
 **Proposal.** Equality is type-aware and does not coerce values. Values of
 different types compare unequal, including `True` and `1`, and integer `1`
@@ -316,14 +310,11 @@ print(1 === 1.0)
 values whose types differ and aligns equality with the proposed distinct
 integer and float types.
 
-**Implementation changes.** Replace the existing Boolean/number equality
-special case with a type-dispatched equality operation, adding the integer
-case and preserving function identity semantics.
+**Implementation status.** Runtime equality dispatches by matching value
+types and preserves function identity semantics.
 
-**Compatibility risk.** `True == 1` currently evaluates to `True`; it will
-become `False`. `1 == 1.0` currently compares two doubles and is `True`; it
-will become `False` after integer support. Equality results can alter branches
-and loop termination.
+**Compatibility note.** `True == 1` and `1 == 1.0` now evaluate to `False`;
+equality results can alter branches and loop termination.
 
 **Necessary tests.** Same-type values and values of every cross-type pair;
 integer versus float; Boolean versus integer/float; `None`; string contents;
@@ -488,7 +479,7 @@ catchable.
 the originating source location; parse failures remain distinct; limits and
 operand errors remain fatal.
 
-### 11. Division and modulo — **Approval required**
+### 11. Division and modulo — **Approved and implemented**
 
 **Proposal.** `/` always produces a float. Integer `//` rounds toward negative
 infinity, and integer `%` satisfies
@@ -514,43 +505,33 @@ print(5 // 0)
 Both `//` and `%` reject a zero divisor.
 
 **Reasoning.** A paired floor-division/modulo rule for integers preserves the
-quotient/remainder identity, while keeping existing float behavior avoids
-changing current programs without approval.
+quotient/remainder identity, while retaining the documented Float64 behavior.
 
-**Implementation changes.** Add separate integer and float operator paths;
-implement integer floor division and divisor-sign modulo without signed
-overflow, and preserve the existing floating-point path and zero checks.
+**Implementation status.** The C++ runtime uses separate integer and Float64
+paths, checked integer floor division and divisor-sign remainder, and retains
+Float64 `fmod` behavior and zero checks.
 
-**Compatibility risk.** Integer-looking literals currently become doubles,
-so changing `%` behavior for those operands can change program results. The
-float `%` behavior is explicitly retained in this proposal; changing it
-requires separate approval.
+**Compatibility note.** Int64 `%` follows divisor-sign floor semantics;
+Float64 `%` follows `fmod` and the dividend sign.
 
 **Necessary tests.** Positive and negative dividends and divisors; exact
 division and non-exact division; integer identity and remainder-sign rules;
-floating `//` and `%` behavior for negative operands; mixed numeric operands
-if approved; zero divisors; overflow corner cases.
+floating `//` and `%` behavior for negative operands; mixed numeric operands;
+zero divisors; overflow corner cases.
 
 ## Additional semantic details to approve
 
 These are not settled by the requested preferences and must be agreed before
 the corresponding implementation:
 
-1. **Numeric model:** signed 64-bit versus another integer range; checked
-   overflow; Boolean arithmetic; mixed int/float operators; integer
-   exponentiation; and integer/float ordering.
-2. **Division and modulo:** whether integer `//` rounds toward negative
-   infinity or truncates, and which operand determines the sign of `%`.
-   Preserve and explicitly test the current float `//` and `%` behavior or
-   approve a change.
-3. **Function binding:** the proposal's whole-function local classification
+1. **Function binding:** the proposal's whole-function local classification
    and unbound-local error, versus preserving runtime fallback to a global
    until a local is assigned.
-4. **Nested scope:** retain no-closure behavior or approve lexical closures
+2. **Nested scope:** retain no-closure behavior or approve lexical closures
    with their lifetime and mutation semantics.
-5. **Truthiness:** approve retaining the current falsey set, including
+3. **Truthiness:** approve retaining the current falsey set, including
    `None`, zero, and empty string.
-6. **Limit stability:** approve documenting current numeric limits as V1
+4. **Limit stability:** approve documenting current numeric limits as V1
    guarantees or as implementation limits subject to change.
 
 ## Prioritized implementation roadmap
@@ -558,23 +539,18 @@ the corresponding implementation:
 This is a proposal only; implementation should begin after approval. Keep each
 step in the C++17 codebase and preserve unrelated existing functionality.
 
-1. **Approve semantic gates.** Resolve the six items above; confirm local
-   binding/global declaration rules, integer representation and arithmetic,
-   equality, and whether current runtime limits become V1 guarantees.
+1. **Approve remaining semantic gates.** Resolve the four items above and
+   confirm whether current runtime limits become V1 guarantees.
 2. **Specify and implement name binding.** Add `global` syntax, function-level
    binding analysis, local-before-assignment errors, and explicit global
    stores. Add focused parser/compiler/VM regressions.
-3. **Finalize numeric conformance.** Resolve the approval gates for the
-   existing Int64/Float64 runtime, then adjust implementation and tests only
-   where they differ from the approved rules. Preserve current Float64
-   behavior unless explicitly changed.
-4. **Add loop control.** Parse and compile `break`/`continue` with innermost
+3. **Add loop control.** Parse and compile `break`/`continue` with innermost
    loop targets and function-boundary validation; test nested loops and
    returns.
-5. **Lock down V1 conformance.** Expand tests for equality, truthiness,
+4. **Lock down V1 conformance.** Expand tests for equality, truthiness,
    arity, recursion limits, diagnostics, and compatibility. Update
    `LANGUAGE_SPEC.md` from observed behavior only after implementation passes
    the approved conformance tests.
-6. **Defer optional static typing and exceptions.** Design these as separate
+5. **Defer optional static typing and exceptions.** Design these as separate
    future proposals. Do not start IR or native code generation as part of this
    semantics work.

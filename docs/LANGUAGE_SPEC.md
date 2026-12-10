@@ -7,9 +7,9 @@ design questions in [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md) or the prop
 Version 1 contract in [V1_SEMANTICS_PROPOSAL.md](V1_SEMANTICS_PROPOSAL.md).
 It is a current-behavior reference, not the normative Version 1 specification.
 Rolang is not Python. The C-compatible `src/*.c` code and `rolange.py` are
-retained prototypes, not the implementation built by the Makefile. The Python
-tests exercise that separate prototype; they do not establish C++ Rolang
-semantics.
+retained prototypes, not the implementation built by the Makefile.
+`tests/test_cpp.py` invokes the C++ executable; `tests/test_rolange.py`
+exercises the separate Python prototype.
 
 ## Status key
 
@@ -215,17 +215,16 @@ Function, and built-in-function values:
 | `print` when not shadowed | Built-in function value |
 
 Float64 uses IEEE 754 binary64; the C++ build rejects platforms whose
-`double` does not provide that format. Float64 display retains the existing
-15-significant-digit formatting, which can hide distinctions in printed
-values but does not change stored values or comparisons.
+`double` does not provide that format. Float64 display uses deterministic
+shortest round-trip formatting; displayed integral floats may omit `.0`.
 
 The source spelling `-9223372036854775808` is accepted as the minimum Int64;
 positive integer literals above `9223372036854775807` are rejected. Boolean
-values remain accepted by numeric operators as `True = 1` and `False = 0`.
-Without a Float64 operand, Booleans participate as Int64 values in numeric
-arithmetic; with a Float64 operand they are promoted to Float64.
-No explicit conversion functions exist. `print` formats values for display;
-it does not convert values for subsequent operations.
+is a separate non-numeric type: arithmetic and numeric ordering reject Boolean
+operands, while Boolean equality compares only Boolean values. No implicit
+Boolean-to-number conversion or explicit conversion functions exist.
+`print` formats values for display; it does not convert values for subsequent
+operations.
 
 Int64 `+`, `-`, and `*` preserve Int64 and report `integer overflow` rather
 than overflowing. An operation with a Float64 operand promotes numeric
@@ -233,15 +232,12 @@ operands to Float64. A string left operand to `+` requires a string right
 operand and concatenates the two strings. Other string/numeric mixes fail.
 Non-finite Float64 results fail. These rules are **implemented and tested**.
 
-Equality preserves the established numeric compatibility: Int64, Float64, and
-Boolean values compare numerically, so `True == 1` and `1 == 1.0` are true.
-Int64-versus-Float64 equality and ordering compare the exact represented
-values without converting the Int64 to Float64, including at the signed
-64-bit boundaries. Non-numeric different types compare unequal; same-type
-strings and Null compare by value, and functions by identity. Ordering accepts
-numeric operands (including Booleans). These semantics are **implemented and
-tested**, but remain subject to the language decision register rather than
-constituting approval of a normative V1 contract.
+Equality requires matching runtime types. Thus `1 == 1` is true, while
+`1 == 1.0`, `True == 1`, and `True == False` are false. Int64 and Float64
+relational comparisons compare mixed operands exactly without converting the
+Int64 to Float64, including at the signed 64-bit boundaries. Boolean ordering
+is invalid. Same-type strings and Null compare by value, and functions by
+identity. These numeric semantics are **implemented and approved for V1**.
 
 **Invalid at runtime**:
 
@@ -252,19 +248,21 @@ print("value: " + 3)  # string concatenation requires two strings
 ## Arithmetic, comparisons, and evaluation
 
 Supported arithmetic operators are `+`, `-`, `*`, `/`, `//`, `%`, and `**`.
-Unary `+` and `-` accept numeric operands (including Booleans). `/` produces
-a Float64 quotient. Int64/Int64 `//` produces an Int64 floor quotient and
-Int64/Int64 `%` produces an Int64 remainder whose sign follows the divisor.
+Unary `+` and `-` accept Int64 and Float64 only. `/` produces a Float64
+quotient. Int64/Int64 `//` produces an Int64 floor quotient and Int64/Int64
+`%` produces an Int64 remainder whose sign follows the divisor.
 If either operand is Float64, `//` produces the floating-point floor and `%`
 retains `fmod` behavior (remainder sign follows the dividend). Both division
 operators and `%` reject a zero divisor. Int64 `**` with a nonnegative Int64
 exponent returns checked Int64; a negative Int64 exponent or any Float64
-operand returns Float64. Unary integer negation and Int64 arithmetic are
-checked. `INT64_MIN % -1` returns zero without evaluating an overflowing
-signed division. Non-finite Float64 results raise a runtime error; non-finite
-Float64 values cannot be constructed in the runtime. These choices are
-**implemented and tested**; see [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md)
-for choices that remain subject to language-design approval.
+operand returns Float64. Mixed arithmetic promotes Int64 and Float64 operands
+to Float64 and can lose integer precision; it never converts Booleans.
+Unary integer negation and Int64 arithmetic are checked.
+`INT64_MIN % -1` returns zero without evaluating an overflowing signed
+division. Non-finite Float64 results raise a runtime error; non-finite
+Float64 values cannot be constructed in the runtime. Float64 display is
+deterministic and shortest-round-trip. These numeric semantics are
+**implemented and approved for V1**.
 
 Comparisons are `==`, `!=`, `<`, `<=`, `>`, and `>=`. Each comparison produces
 a Boolean. Repeated comparison operators parse as ordinary left-associated

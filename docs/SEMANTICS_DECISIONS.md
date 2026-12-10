@@ -1,10 +1,9 @@
 # Rolang Semantics Decisions
 
-This register tracks decisions for the proposed Version 1 language contract.
-The [current implementation specification](LANGUAGE_SPEC.md) documents
-observable C++ behavior; the [Version 1 proposal](V1_SEMANTICS_PROPOSAL.md)
-describes the recommended future contract. Implementing behavior does not by
-itself approve it as a normative language rule.
+This register tracks decisions for the Version 1 language contract. The
+[current implementation specification](LANGUAGE_SPEC.md) documents observable
+C++ behavior; the [Version 1 proposal](V1_SEMANTICS_PROPOSAL.md) retains
+proposals for areas not yet approved.
 
 ## Approval register
 
@@ -14,61 +13,54 @@ itself approve it as a normative language rule.
 | Nested functions | Retain nested definitions but do not capture enclosing locals (no closures in V1). | **Approval required** |
 | Dynamic typing | Keep V1 dynamically typed; defer optional annotations and static checking. | Proposed direction; annotation syntax/model deferred |
 | `and` and `or` | Short-circuit and return Booleans; retain current truthiness. | Proposed direction; approve truthiness details |
-| Integer and float values | Distinct Int64/Float64 values; signed 64-bit integers with checked overflow. | Implemented in the current C++ runtime; normative approval remains required for range, overflow, mixed operations, Boolean arithmetic, powers, and ordering |
-| Equality | Strictly type-aware; different runtime types compare unequal. | **Approval required** |
+| Integer and float values | Distinct Int64/Float64 values; signed 64-bit integers with checked overflow. | **Approved and implemented in Phase 2E** |
+| Equality | Strictly type-aware; different runtime types compare unequal. | **Approved and implemented in Phase 2E** |
 | Function calls | Exact positional argument count; defer defaults and keyword arguments. | Proposed direction |
 | Loop control | Add `break` and `continue` for the innermost `while`; reject outside loops. | Proposed direction |
 | Recursion safety | Retain the current 128 active-call and 1,000,000-instruction-per-run limits. | **Approval required** whether these are V1 guarantees |
 | Runtime exceptions | Keep failures fatal and source-located; defer structured, catchable exceptions. | Proposed direction; future feature requires a separate design |
-| Division and modulo | Decide integer rounding and remainder-sign rules; explicitly decide whether to retain current float behavior. | **Approval required** |
+| Division and modulo | `/` returns Float64; `//` floors; Int64 remainder follows divisor sign; Float64 remainder uses `fmod`. | **Approved and implemented in Phase 2E** |
 
 ## Current C++ runtime choices
 
-Phase 2B implements integer spellings without a decimal point or exponent as
-Int64 and decimal/exponent spellings as finite Float64. It accepts the minimum
-Int64 only through its unary-negative source spelling and rejects other
-out-of-range integer literals. Int64 addition, subtraction, multiplication,
-negation, floor division, and nonnegative integer powers are checked. Int64
-floor division rounds toward negative infinity, and the integer remainder
-follows the divisor's sign. `/` returns Float64; mixed arithmetic promotes to
-Float64; Float64 modulo retains `fmod`. Boolean numeric coercion and
-cross-numeric equality/order are retained for compatibility. Booleans act as
-Int64 values in arithmetic unless a Float64 operand promotes the operation.
-Mixed Int64/Float64 comparisons now compare the exact mathematical values
-without converting Int64 to Float64. These are explicit implementation
-choices, not approval of the open Version 1 contract.
+The C++17 runtime implements the approved Phase 2E numeric contract.
+Integer spellings without a decimal point or exponent are Int64; decimal or
+exponent spellings are finite Float64. It accepts the minimum Int64 only
+through its unary-negative source spelling and rejects other out-of-range
+integer literals. Int64 arithmetic is checked. `/` returns Float64; `//`
+uses floor division; Int64 `%` follows the divisor-sign rule; Float64 `%`
+retains `fmod`. Mixed arithmetic promotes Int64/Float64 to Float64, while
+mixed relational comparisons remain exact. Boolean is non-numeric, and
+equality requires matching types. Float64 values must be finite and display
+using deterministic shortest round-trip formatting.
 
 ## Numeric V1 review
 
-The table records observed C++ behavior separately from recommendations.
-Nothing in the recommendation column is approved by implementation or by this
-register; each row marked **Yes** needs an explicit V1 decision.
+The table records approved rules alongside observed behavior.
 
-| Topic | Current C++ behavior | Recommended V1 rule | Approval required? |
+| Topic | Current C++ behavior | Approved V1 rule | Approval required? |
 | --- | --- | --- | --- |
-| Integer/float equality | Int64, Float64, and Boolean compare numerically; mixed Int64/Float64 comparison is exact. `-0.0 == 0.0`. | Use type-aware equality as proposed in Decision 6: different types are unequal. For ordering, retain exact Int64/Float64 comparison and exclude Booleans unless separately approved. | Yes; equality changes `1 == 1.0` and `True == 1`, and ordering needs its own confirmation. |
-| Mixed arithmetic | If either operand is Float64, numeric operands (including Booleans) convert to `double`; arithmetic returns Float64 and can lose Int64 precision. | Retain Float64 promotion, explicitly document precision loss, and keep comparisons exact rather than reusing arithmetic conversion. | Yes. |
-| `/` | Always returns Float64, including Int64 inputs; zero divisors fail. | Always return Float64; reject either signed zero divisor. | Yes, as part of the numeric model. |
-| `//` | Int64-only operands use checked floor division and return Int64. Any Float64 operand uses `floor(a / b)` and returns Float64. | Keep floor rounding for integer operands and the current floating path; specify result types and mixed conversion. | Yes. |
-| Integer `%` | Uses divisor-sign floor remainder; zero fails; `INT64_MIN % -1` safely returns zero. | Keep the divisor-sign rule paired with floor division, with explicit zero and boundary behavior. | Yes. |
-| Float64 `%` | Uses `fmod`; remainder sign follows the dividend; zero fails. Mixed operands use the Float64 path. | Preserve the current `fmod` behavior, as proposed in Decision 11. | Yes, before it becomes normative. |
-| Negative integer exponent | Returns Float64 via `pow(double(base), double(exponent))`; zero to a negative exponent and non-finite results fail. | Keep Float64 results and finite-result errors; document rounding/precision limits for large operands or exponents. | Yes. |
-| Boolean arithmetic | `True` and `False` act as 1 and 0 in arithmetic and ordering; mixed Float64 arithmetic promotes them. Numeric equality also accepts Booleans. | Treat Booleans as non-numeric; retain Boolean equality only between Booleans. | Yes; this is a compatibility change. |
-| Integer overflow | Checked add, subtract, multiply, negation, nonnegative power, and `INT64_MIN // -1` fail; no signed overflow is intended. | Keep checked signed-64-bit arithmetic and source-located errors. | Yes, for the Int64 range and overflow policy. |
-| Infinity and NaN | Literals and `Value::float64` reject non-finite values; non-finite arithmetic results fail. Comparison logic treats NaN as unordered, though it cannot enter through the runtime API. | Keep Float64 finite-only and reject non-finite results. Specify NaN comparison only if another ingress path is added. | Yes, for the finite-only contract. |
-| Conversion and precision | No explicit conversion functions. Float literals parse to binary64; Int64-to-double conversion occurs for mixed arithmetic and `/`; mixed comparisons avoid that conversion. | Defer conversion built-ins; retain exact mixed comparisons and document unavoidable Float64 rounding, including literal underflow behavior. | Yes. |
-| Numeric display | Float64 uses default formatting with 15 significant digits; it is not guaranteed round-trip-safe and may print `4.0` as `4`. | Prefer deterministic shortest round-trip Float64 formatting, distinguishing Float64 integral values if the language requires visible type fidelity. | Yes; display is observable output. |
+| Integer/float equality | Types must match; `1 == 1.0` and `True == 1` are false. | Retain strict type-aware equality; Float64 equality uses binary64 equality, including signed-zero equality. | No; approved. |
+| Mixed arithmetic | Int64 and Float64 promote to Float64; Boolean operands are rejected; precision may be lost. | Retain promotion and document precision loss. Comparisons must not reuse this conversion. | No; approved. |
+| `/` | Returns Float64 for numeric operands; positive or negative zero divisors fail. | Retain. | No; approved. |
+| `//` | Int64 pairs use checked floor division and return Int64; any Float64 operand uses floating floor and returns Float64. | Retain. | No; approved. |
+| Integer `%` | Divisor-sign floor remainder; zero fails; `INT64_MIN % -1` safely returns zero. | Retain. | No; approved. |
+| Float64 `%` | Uses `fmod`; remainder sign follows dividend; zero fails. | Retain. | No; approved. |
+| Negative integer exponent | Returns Float64 via `pow`; zero to a negative exponent and non-finite results fail. | Retain; results follow binary64 precision. | No; approved. |
+| Boolean arithmetic | Arithmetic, unary numeric operators, and numeric ordering reject Booleans; equality is only true for matching Boolean values. | Retain Boolean as a distinct non-numeric type. | No; approved. |
+| Integer overflow | Checked signed-64-bit operations fail, including negation, powers, and `INT64_MIN // -1`; no signed overflow is intended. | Retain checked arithmetic. | No; approved. |
+| Infinity and NaN | Float64 construction/literals and arithmetic reject non-finite values. | Retain finite-only values; NaN cannot enter through language/runtime value construction. | No; approved. |
+| Conversion and precision | No conversion built-ins. Mixed arithmetic and `/` convert Int64 to Float64; mixed ordering is exact. | Retain; no implicit Boolean conversion. | No; approved. |
+| Numeric display | Float64 uses `std::to_chars` general format with shortest round-trip output. | Retain deterministic formatting. | No; approved. |
 
-### Tests required for numeric approval
-
-Before declaring V1 conformance, cover same-type and cross-type equality;
+V1 numeric regression coverage includes same-type and cross-type equality;
 mixed-operation result types and precision loss; `/`, `//`, and `%` with
 positive, negative, zero, mixed, and boundary operands; positive and negative
 integer exponents; Boolean arithmetic and ordering; every checked overflow
 boundary; finite-result errors and non-finite construction; literal rounding,
 subnormal/underflow behavior, and exact comparisons; and display of integral
-floats, exponents, subnormals, and signed zero. Existing Phase 2C tests verify
-current behavior and runtime boundaries, but do not approve these V1 choices.
+floats, exponents, subnormals, and signed zero. Additional cases may be added
+as coverage evolves.
 
 ## Implementation boundary
 

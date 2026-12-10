@@ -1,10 +1,9 @@
 # Rolang Semantic Analysis Engine Architecture
 
-**Status: architecture proposal only.** This document describes a future
-C++17 semantic-analysis pass. It does not approve the proposed V1 language
-rules, change compiler behavior, or implement an engine. The current C++
-behavior remains described by [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); proposed
-rules and open choices remain in
+**Status: historical architecture proposal.** The semantic analyzer is now
+implemented; numeric type rules were approved in Phase 2E. This document's
+examples predate those changes. Current C++ behavior is described by
+[LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); remaining proposals and open choices are in
 [V1_SEMANTICS_PROPOSAL.md](V1_SEMANTICS_PROPOSAL.md),
 [V1_TYPE_SYSTEM_DESIGN.md](V1_TYPE_SYSTEM_DESIGN.md), and
 [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md).
@@ -415,17 +414,17 @@ switch statements. For example:
 
 | Expression | Current C++ runtime fact | Proposed rule / status |
 | --- | --- | --- |
-| `True + 1` | Accepted as numeric addition. | Whether `Bool` is numeric is approval-required. |
+| `True + 1` | Invalid operator; `check` reports a known Boolean numeric operation. | Boolean is non-numeric; approved and implemented. |
 | `1 + "x"` | Runtime error. | Numeric/string operator compatibility must be explicit. |
-| `True == 1` | True. | Strict type-aware equality is approval-required. |
-| `1 == "1"` | False, not an error. | Equality result/type policy needs approval. |
+| `True == 1` | False. | Equality requires matching types; approved and implemented. |
+| `1 == "1"` | False, not an error. | Equality returns false for different types; approved and implemented. |
 | `1 / 0` | Runtime division-by-zero error. | Keep runtime checks regardless of analysis. |
 | `if value:` | Uses runtime truthiness. | Truthiness proposal is not yet approved. |
 
-Do not silently choose numeric promotion, integer width/overflow, Boolean
-arithmetic, integer powers, mixed-type ordering, equality, truthiness,
-conversion, or integer/float division and remainder behavior from this
-architecture. Keep these out of the default `TypeChecker` until approval.
+Numeric promotion, integer width/overflow, Boolean arithmetic, integer powers,
+mixed-type ordering, equality, conversion, and division/remainder behavior are
+approved and implemented as documented in the language specification.
+Truthiness and other non-numeric decisions remain tracked separately.
 
 ## Diagnostics and error classes
 

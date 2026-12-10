@@ -1,10 +1,9 @@
 # Rolang Semantic Analyzer Implementation Plan
 
-**Status: implementation blueprint only.** This document proposes the first
-working C++17 semantic-analysis engine. It does not implement the engine,
-change the compiler, or approve any unresolved language rule. The current
-behavior remains described by [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); design
-questions remain in [SEMANTIC_ANALYSIS_ARCHITECTURE.md](SEMANTIC_ANALYSIS_ARCHITECTURE.md),
+**Status: historical implementation blueprint.** Its semantic analyzer is
+implemented, and numeric type checks were updated in Phase 2E. Current behavior
+is described by [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); remaining design
+questions are in [SEMANTIC_ANALYSIS_ARCHITECTURE.md](SEMANTIC_ANALYSIS_ARCHITECTURE.md),
 [V1_TYPE_SYSTEM_DESIGN.md](V1_TYPE_SYSTEM_DESIGN.md),
 [V1_SEMANTICS_PROPOSAL.md](V1_SEMANTICS_PROPOSAL.md), and
 [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md).
@@ -27,8 +26,8 @@ automatic approval to move errors to compile time:
   locals.
 - Function calls enforce exact positional arity at runtime. `print` accepts
   any argument count. Function and variable names can be overwritten.
-- Values are dynamic. Current operator dispatch accepts Booleans as numeric
-  operands; `+` also accepts two strings. Equality accepts all value pairs.
+- Values are dynamic. Numeric operators accept only Int64 and Float64;
+  `+` also accepts two strings. Equality returns false for different types.
 - `and` and `or` return Booleans, and dynamic calls and operations retain
   runtime checks.
 
@@ -549,10 +548,11 @@ are node addresses. The initial cases and expected structured output are:
 | --- | --- | --- |
 | Resolved module name and builtin | `value = 3\nprint(value)\n` | No diagnostics. |
 | Valid known function call with dynamic argument | `def identity(x):\n    return x\nidentity("text")\n` | No diagnostics; parameter values remain dynamic. |
-| Valid current numeric operation | `print(True + 1)\n` | No diagnostic under the current-runtime compatibility profile; do not silently apply the proposed Bool-is-not-numeric rule. |
+| Valid current numeric operation | `print(True == False)\n` | No diagnostic; matching Boolean equality is supported. |
+| Invalid Boolean arithmetic | `print(True + 1)\n` | One `InvalidOperator` diagnostic; statically known Boolean arithmetic is invalid. |
 | Definite absent name | `print(missing)\n` | Exactly one `UndefinedName` at `semantic_test.rol:1:7`, message `undefined name 'missing'`, no related locations. CLI promotion remains gated. |
 | Wrong count for a known function | `def add(a, b):\n    return a + b\nadd(1)\n` | Exactly one `ArgumentCount` at `semantic_test.rol:3:1`, message `function 'add' expects 2 arguments, got 1`; one related location at `semantic_test.rol:1:1`, message `function declared here`. |
-| Known invalid operand types | `print("x" - 1)\n` | Exactly one `InvalidOperator` at `semantic_test.rol:1:11`, message `operator '-' does not accept String and Number`. |
+| Known invalid operand types | `print("x" - 1)\n` | Exactly one `InvalidOperator` at `semantic_test.rol:1:11`, message `operator '-' does not accept String and Int64`. |
 | Return inside a function | `def f():\n    return 1\n` | No diagnostics. |
 | Return outside a function | Construct `Node root{NodeKind::Program, 1}; Node ret{NodeKind::Return, 2}; ret.column = 3; root.children.push_back(ret);` and analyze the root. | Exactly one `InvalidReturn` at `semantic_test.rol:2:3`, message `return outside a function`. The source parser's current rejection is not part of this analyzer unit test. |
 

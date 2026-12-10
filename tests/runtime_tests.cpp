@@ -54,6 +54,7 @@ void test_numeric_runtime_operations() {
         "print(1 + 2)\n"
         "print(1.5 + 2.25)\n"
         "print(1 + 0.5)\n"
+        "print(9007199254740993 + 0, 9007199254740993 + 0.0)\n"
         "print(-7 // 3)\n"
         "print(-7 % 3)\n"
         "print(2 ** 10)\n"
@@ -61,7 +62,7 @@ void test_numeric_runtime_operations() {
         "print(1 / 2)\n");
     require(output == std::vector<std::string>{
         "9223372036854775807", "-9223372036854775808", "3", "3.75", "1.5",
-        "-3", "2", "1024", "0.25", "0.5"},
+        "9007199254740993 9.007199254740992e+15", "-3", "2", "1024", "0.25", "0.5"},
         "numeric operations returned unexpected values");
 }
 
@@ -69,9 +70,8 @@ void test_comparisons_booleans_strings_null_and_calls() {
     const auto output = run(
         "def add(a, b):\n"
         "    return a + b\n"
-        "print(1 < 2, 1 == 1.0, True == 1)\n"
+        "print(1 < 2, 1 == 1, 1 == 1.0, True == 1, True == False)\n"
         "print(True and not False, False or True)\n"
-        "print(True + 1)\n"
         "print(9007199254740993 == 9007199254740992.0)\n"
         "print(\"rol\" + \"ang\")\n"
         "print(None, not None, None == None)\n"
@@ -85,7 +85,7 @@ void test_comparisons_booleans_strings_null_and_calls() {
         "    return\n"
         "print(empty())\n");
     require(output == std::vector<std::string>{
-        "True True True", "True True", "2", "False", "rolang", "None True True",
+        "True True False False False", "True True", "False", "rolang", "None True True",
         "42", "True False", "None"},
         "runtime value behavior or function return value was incorrect");
 }
@@ -105,9 +105,23 @@ void test_exact_mixed_numeric_comparisons() {
         "print(9007199254740993 >= 9007199254740992.0, 9007199254740992 <= 9007199254740992.0)\n"
         "print(-9223372036854775808 / -1 == 9223372036854775808.0)\n");
     require(output == std::vector<std::string>{
-        "False", "True", "True", "True", "False", "True", "True", "True",
-        "True True True", "True True True", "True True", "True"},
+        "False", "True", "True", "True", "False", "True", "False", "True",
+        "True True True", "False True True", "True True", "True"},
         "mixed Int64/Float64 comparison lost precision or mishandled boundaries");
+}
+
+void test_boolean_numeric_rejection() {
+    for (const std::string expression : {
+             "True + 1", "False - 1", "True * 2", "True / 2", "True // 2",
+             "True % 2", "True ** 2", "-True", "+False", "True < 1",
+             "False >= False"}) {
+        require_error("print(" + expression + ")\n", "numeric operation requires numbers");
+    }
+
+    const auto output = run("print(True == True, False == False, True == False)\n"
+                            "print(True == 1, False == 0, 1 == 1.0)\n");
+    require(output == std::vector<std::string>{"True True False", "False False False"},
+            "Boolean or cross-type equality did not require matching types");
 }
 
 void test_float_edges_and_non_finite_values() {
@@ -116,9 +130,12 @@ void test_float_edges_and_non_finite_values() {
         "print(5e-324 > 0.0, 1e308 < 1.7e308)\n"
         "print(-0.0, -0.0 == 0.0, not -0.0)\n"
         "print(-5.5 % 2.0, 5.5 % -2.0)\n"
-        "print(-7.5 // 2.0, 7.5 // -2.0)\n");
+        "print(-7.5 // 2.0, 7.5 // -2.0)\n"
+        "print(0.1, 1.2345678901234567, 5e-324)\n"
+        "print(1.7976931348623157e308)\n");
     require(output == std::vector<std::string>{
-        "-1.25 1.25", "True True", "-0 True True", "-1.5 1.5", "-4 -4"},
+        "-1.25 1.25", "True True", "-0 True True", "-1.5 1.5", "-4 -4",
+        "0.1 1.2345678901234567 5e-324", "1.7976931348623157e+308"},
         "Float64 edge behavior did not match the documented policy");
 
     for (double non_finite : {
@@ -148,6 +165,7 @@ void test_checked_errors() {
     require_error("print(1 // 0)\n", "division by zero");
     require_error("print(1 % 0)\n", "modulo by zero");
     require_error("print(1.0 / 0.0)\n", "division by zero");
+    require_error("print(1 / -0.0)\n", "division by zero");
     require_error("print(-9223372036854775808 // -1)\n", "integer overflow");
     require_error("print(9223372036854775808)\n", "integer literal out of range");
     require_error("print(1e308 * 1e308)\n", "arithmetic result is not finite");
@@ -172,6 +190,7 @@ int main() {
         test_numeric_runtime_operations();
         test_comparisons_booleans_strings_null_and_calls();
         test_exact_mixed_numeric_comparisons();
+        test_boolean_numeric_rejection();
         test_float_edges_and_non_finite_values();
         test_checked_errors();
     } catch (const std::exception& error) {

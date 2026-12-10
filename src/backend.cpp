@@ -1,5 +1,6 @@
 #include "backend.hpp"
 
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
@@ -132,14 +133,13 @@ private:
 };
 
 bool is_integer_like(const Value& value) {
-    return value.type() == ValueType::Int64 || value.type() == ValueType::Boolean;
+    return value.type() == ValueType::Int64;
 }
 bool is_numeric(const Value& value) {
     return is_integer_like(value) || value.type() == ValueType::Float64;
 }
 std::int64_t integer_value(const Value& value) {
     if (const auto* integer = value.get_int64()) return *integer;
-    if (const auto* boolean = value.get_boolean()) return *boolean ? 1 : 0;
     throw std::runtime_error("numeric operation requires numbers");
 }
 double numeric_value(const Value& value) {
@@ -304,9 +304,9 @@ bool ValueOperations::truthy(const Value& value) {
 }
 
 bool ValueOperations::equal(const Value& left, const Value& right) {
-    if (is_numeric(left) && is_numeric(right))
-        return compare_numeric(left, right) == NumericOrder::Equal;
     if (left.type() != right.type()) return false;
+    if (is_numeric(left))
+        return compare_numeric(left, right) == NumericOrder::Equal;
     switch (left.type()) {
         case ValueType::Null: return true;
         case ValueType::Int64: return *left.get_int64() == *right.get_int64();
@@ -325,9 +325,12 @@ std::string ValueOperations::display(const Value& value) {
         case ValueType::Boolean: return *value.get_boolean() ? "True" : "False";
         case ValueType::Int64: return std::to_string(*value.get_int64());
         case ValueType::Float64: {
-            std::ostringstream stream;
-            stream << std::setprecision(15) << *value.get_float64();
-            return stream.str();
+            char buffer[128];
+            const auto result = std::to_chars(
+                buffer, buffer + sizeof(buffer), *value.get_float64(), std::chars_format::general);
+            if (result.ec != std::errc{})
+                throw std::runtime_error("failed to format Float64");
+            return std::string(buffer, result.ptr);
         }
         case ValueType::String: return *value.get_string();
         case ValueType::BuiltinFunction: return "<built-in print>";
