@@ -19,7 +19,7 @@ make
 make test
 ```
 
-`ir` runs semantic validation and prints the generated intermediate representation, including functions, basic blocks, typed values, and control flow. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; IR inspection does not replace that bytecode path, and native machine-code generation is future backend work.
+`ir` runs semantic validation, lowers the source, verifies the generated intermediate representation, and prints it only when verification succeeds. The output includes functions, basic blocks, typed values, and control flow. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; IR inspection does not replace that bytecode path, and native machine-code generation is future backend work.
 
 ## Example
 

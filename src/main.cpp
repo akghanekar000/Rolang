@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "ir/ir.hpp"
+#include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
 #include <fstream>
@@ -63,7 +64,14 @@ int main(int argc, char** argv) {
                 options.source_name=source_path;
                 const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
                 if(report_semantic_errors(result)) return 1;
-                std::cout<<ir::format(ir::lower(tree,result,source_path));
+                const ir::Module module=ir::lower(tree,result,source_path);
+                const auto diagnostics=ir::verify(module);
+                if(!diagnostics.empty()) {
+                    for(const auto& diagnostic:diagnostics)
+                        std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
+                    return 1;
+                }
+                std::cout<<ir::format(module);
             }
             else if(command=="compile") {
                 Code code=compile(tree); std::string dest=output_path.empty()?source_path+".rbc":output_path;

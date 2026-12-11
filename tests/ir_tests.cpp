@@ -1,6 +1,8 @@
 #include "ir/ir.hpp"
+#include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -17,12 +19,40 @@ rolang::ir::Module lower_source(const std::string& source) {
     const rolang::Node tree = rolang::parse(rolang::tokenize(source));
     const auto analysis = rolang::semantics::SemanticAnalyzer{}.analyze(tree);
     require(!analysis.has_errors(), "test program unexpectedly failed semantic analysis");
-    return rolang::ir::lower(tree, analysis, "ir_test.rol");
+    auto module = rolang::ir::lower(tree, analysis, "ir_test.rol");
+    const auto diagnostics = rolang::ir::verify(module);
+    if (!diagnostics.empty())
+        throw std::runtime_error("generated IR failed verification: " +
+                                 rolang::ir::format_diagnostic(diagnostics.front()));
+    return module;
+}
+
+void require_rejected(const rolang::ir::Module& module, const std::string& reason) {
+    const auto diagnostics = rolang::ir::verify(module);
+    for (const auto& diagnostic : diagnostics) {
+        const std::string formatted = rolang::ir::format_diagnostic(diagnostic);
+        require(formatted.find("function @") != std::string::npos,
+                "verifier diagnostic must identify the function");
+        require(formatted.find(reason) != std::string::npos,
+                "expected verifier reason '" + reason + "', got '" + formatted + "'");
+        if (diagnostic.block)
+            require(formatted.find("bb" + std::to_string(*diagnostic.block)) != std::string::npos,
+                    "block-specific verifier diagnostic must identify its block");
+        return;
+    }
+    throw std::runtime_error("IR verifier accepted malformed IR; expected: " + reason);
 }
 
 const rolang::ir::Function& function_named(const rolang::ir::Module& module,
                                            const char* name) {
     for (const auto& function : module.functions)
+        if (function.name == name) return function;
+    throw std::runtime_error(std::string("missing IR function '") + name + "'");
+}
+
+rolang::ir::Function& mutable_function_named(rolang::ir::Module& module,
+                                              const char* name) {
+    for (auto& function : module.functions)
         if (function.name == name) return function;
     throw std::runtime_error(std::string("missing IR function '") + name + "'");
 }
@@ -44,6 +74,8 @@ void test_typed_constants_arithmetic_variables_and_comparisons() {
         "text = \"rolang\"\n"
         "nothing = None\n"
         "result = integer + floating\n"
+        "exponent = 2\n"
+        "power = 2 ** exponent\n"
         "print(result < 1.0)\n");
     const auto& entry = module.functions.at(module.entry);
     bool has_integer = false;
@@ -216,6 +248,118 @@ void test_ir_formatter_displays_generated_blocks_and_instructions() {
             "IR output should show generated call instructions");
 }
 
+void test_verifier_rejects_invalid_branch_targets() {
+    auto module = lower_source("while True:\n    pass\n");
+    bool changed = false;
+    for (auto& block : module.functions.at(module.entry).blocks) {
+        if (!block.terminator) continue;
+        if (auto* branch = std::get_if<rolang::ir::Branch>(&block.terminator->data)) {
+            branch->target = 999;
+            changed = true;
+            break;
+        }
+    }
+    require(changed, "test program must contain an unconditional branch");
+    require_rejected(module, "branch target bb999 does not exist");
+}
+
+void test_verifier_rejects_duplicate_definitions_and_use_before_definition() {
+    auto duplicate = lower_source("value = 7\n");
+    auto& instructions = duplicate.functions.at(duplicate.entry).blocks.front().instructions;
+    instructions.push_back(instructions.front());
+    require_rejected(duplicate, "temporary value is defined more than once");
+
+    auto reordered = lower_source("value = 1 + 2\n");
+    auto& ordered = reordered.functions.at(reordered.entry).blocks.front().instructions;
+    const auto binary = std::find_if(
+        ordered.begin(), ordered.end(), [](const rolang::ir::Instruction& instruction) {
+            return std::holds_alternative<rolang::ir::BinaryOperation>(instruction.data);
+        });
+    require(binary != ordered.end(), "test program must contain a binary operation");
+    const auto operation = *binary;
+    ordered.erase(binary);
+    ordered.insert(ordered.begin(), operation);
+    require_rejected(reordered, "used before its definition");
+}
+
+void test_verifier_rejects_missing_terminators_and_bad_returns() {
+    auto unterminated = lower_source("pass\n");
+    unterminated.functions.at(unterminated.entry).blocks.front().terminator.reset();
+    require_rejected(unterminated, "basic block is missing its terminator");
+
+    auto invalid_return = lower_source("def answer():\n    return 42\n");
+    auto& function = mutable_function_named(invalid_return, "answer");
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        if (!block.terminator) continue;
+        auto* returned = std::get_if<rolang::ir::Return>(&block.terminator->data);
+        if (returned && returned->value) {
+            returned->value = rolang::ir::Value{999, rolang::ir::ValueType::Int64};
+            changed = true;
+            break;
+        }
+    }
+    require(changed, "test function must contain a value return");
+    require_rejected(invalid_return, "has no definition in this function");
+}
+
+void test_verifier_rejects_invalid_function_calls() {
+    auto module = lower_source(
+        "def add(left, right):\n"
+        "    return left + right\n"
+        "result = add(1, 2)\n");
+    bool changed = false;
+    for (auto& block : module.functions.at(module.entry).blocks) {
+        for (auto& instruction : block.instructions) {
+            if (auto* call = std::get_if<rolang::ir::Call>(&instruction.data)) {
+                call->arguments.pop_back();
+                changed = true;
+                break;
+            }
+        }
+    }
+    require(changed, "test program must contain a function call");
+    require_rejected(module, "expects 2 argument(s), got 1");
+}
+
+void test_verifier_rejects_invalid_types_and_function_references() {
+    auto wrong_type = lower_source("value = 1 + 2\n");
+    for (auto& instruction :
+         wrong_type.functions.at(wrong_type.entry).blocks.front().instructions) {
+        if (auto* operation = std::get_if<rolang::ir::BinaryOperation>(&instruction.data)) {
+            operation->result.type = rolang::ir::ValueType::String;
+            break;
+        }
+    }
+    require_rejected(wrong_type, "result type is inconsistent");
+
+    auto invalid_function = lower_source("def answer():\n    return 1\n");
+    for (auto& block : invalid_function.functions.at(invalid_function.entry).blocks) {
+        for (auto& instruction : block.instructions) {
+            if (auto* make = std::get_if<rolang::ir::MakeFunction>(&instruction.data)) {
+                make->function = 900;
+                require_rejected(invalid_function, "references invalid function #900");
+                return;
+            }
+        }
+    }
+    throw std::runtime_error("test program must contain a function declaration");
+}
+
+void test_verifier_rejects_invalid_function_and_block_identifiers() {
+    auto invalid_function_id = lower_source(
+        "def first():\n"
+        "    return 1\n");
+    invalid_function_id.functions.back().id = invalid_function_id.functions.front().id;
+    require_rejected(invalid_function_id, "duplicate function identifier");
+
+    auto invalid_block_id = lower_source("if True:\n    pass\n");
+    auto& blocks = invalid_block_id.functions.at(invalid_block_id.entry).blocks;
+    require(blocks.size() > 1, "test program must contain multiple basic blocks");
+    blocks.back().id = blocks.front().id;
+    require_rejected(invalid_block_id, "basic-block identifier must match");
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +370,12 @@ int main() {
         test_source_evaluation_order();
         test_semantic_errors_and_unsupported_nodes_are_rejected();
         test_ir_formatter_displays_generated_blocks_and_instructions();
+        test_verifier_rejects_invalid_branch_targets();
+        test_verifier_rejects_duplicate_definitions_and_use_before_definition();
+        test_verifier_rejects_missing_terminators_and_bad_returns();
+        test_verifier_rejects_invalid_function_calls();
+        test_verifier_rejects_invalid_types_and_function_references();
+        test_verifier_rejects_invalid_function_and_block_identifiers();
     } catch (const std::exception& error) {
         std::cerr << "IR test failure: " << error.what() << '\n';
         return 1;
