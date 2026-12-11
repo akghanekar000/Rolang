@@ -1,6 +1,7 @@
 #include "backend.hpp"
 #include "ir/ir.hpp"
 #include "ir/ir_interpreter.hpp"
+#include "ir/ir_optimizer.hpp"
 #include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
@@ -23,7 +24,8 @@ static void write_file(const std::string& path, const std::string& data) {
 }
 static void usage() {
     std::cerr << "Rolange C++ compiler\n"
-              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir> source.rol [-o output]\n";
+              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir> source.rol [-o output] [--opt]\n"
+              << "       --opt is supported only by ir and run-ir\n";
 }
 static bool report_semantic_errors(const semantics::AnalysisResult& result) {
     if (!result.has_errors()) return false;
@@ -42,10 +44,13 @@ static bool report_semantic_errors(const semantics::AnalysisResult& result) {
 int main(int argc, char** argv) {
     if (argc < 3) { usage(); return 2; }
     std::string command=argv[1], source_path=argv[2], output_path;
+    bool optimize_ir=false;
     for(int i=3;i<argc;++i) {
         if(std::string(argv[i])=="-o" && i+1<argc) output_path=argv[++i];
+        else if(std::string(argv[i])=="--opt") optimize_ir=true;
         else { usage(); return 2; }
     }
+    if(optimize_ir && command!="ir" && command!="run-ir") { usage(); return 2; }
     try {
         std::string source=read_file(source_path);
         if(command=="tokens") {
@@ -65,12 +70,17 @@ int main(int argc, char** argv) {
                 options.source_name=source_path;
                 const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
                 if(report_semantic_errors(result)) return 1;
-                const ir::Module module=ir::lower(tree,result,source_path);
-                const auto diagnostics=ir::verify(module);
-                if(!diagnostics.empty()) {
-                    for(const auto& diagnostic:diagnostics)
-                        std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
-                    return 1;
+                ir::Module module=ir::lower(tree,result,source_path);
+                if(optimize_ir) {
+                    auto passes=ir::make_optimization_pipeline();
+                    (void)passes.run_verified(module);
+                } else {
+                    const auto diagnostics=ir::verify(module);
+                    if(!diagnostics.empty()) {
+                        for(const auto& diagnostic:diagnostics)
+                            std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
+                        return 1;
+                    }
                 }
                 std::cout<<ir::format(module);
             }
@@ -79,12 +89,17 @@ int main(int argc, char** argv) {
                 options.source_name=source_path;
                 const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
                 if(report_semantic_errors(result)) return 1;
-                const ir::Module module=ir::lower(tree,result,source_path);
-                const auto diagnostics=ir::verify(module);
-                if(!diagnostics.empty()) {
-                    for(const auto& diagnostic:diagnostics)
-                        std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
-                    return 1;
+                ir::Module module=ir::lower(tree,result,source_path);
+                if(optimize_ir) {
+                    auto passes=ir::make_optimization_pipeline();
+                    (void)passes.run_verified(module);
+                } else {
+                    const auto diagnostics=ir::verify(module);
+                    if(!diagnostics.empty()) {
+                        for(const auto& diagnostic:diagnostics)
+                            std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
+                        return 1;
+                    }
                 }
                 ir::Interpreter interpreter;
                 interpreter.run(module);

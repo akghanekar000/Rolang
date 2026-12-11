@@ -9,12 +9,12 @@ COMPILER = Path(sys.argv.pop(1)).resolve()
 
 
 class CppCompilerTests(unittest.TestCase):
-    def run_source(self, source, command="run"):
+    def run_source(self, source, command="run", *options):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "program.rol"
             path.write_text(source, encoding="utf-8")
             return subprocess.run(
-                [str(COMPILER), command, str(path)],
+                [str(COMPILER), command, str(path), *options],
                 text=True,
                 capture_output=True,
                 check=False,
@@ -215,6 +215,18 @@ print(value)
     def test_ir_command_reports_semantic_errors(self):
         self.assert_fails("print(True + 1)\n", "semantic error[invalid-operator]", "ir")
 
+    def test_ir_opt_flag_prints_optimized_instructions(self):
+        source = "value = (10 + 20) * 2\nprint(value)\n"
+        unoptimized = self.run_source(source, "ir")
+        optimized = self.run_source(source, "ir", "--opt")
+        self.assertEqual(unoptimized.returncode, 0, unoptimized.stderr)
+        self.assertEqual(optimized.returncode, 0, optimized.stderr)
+        self.assertIn("binary '+'", unoptimized.stdout)
+        self.assertIn("binary '*'", unoptimized.stdout)
+        self.assertIn("const i64 60", optimized.stdout)
+        self.assertNotIn("binary '+'", optimized.stdout)
+        self.assertNotIn("binary '*'", optimized.stdout)
+
     def test_run_ir_executes_the_hello_program_and_matches_vm_output(self):
         bytecode = subprocess.run(
             [str(COMPILER), "run", "examples/hello.rol"],
@@ -271,14 +283,23 @@ while count > 0:
     print("tick", count)
     count = count - 1
 """,
+            """\
+def mark(value):
+    print(value)
+    return value
+print(mark(1) + mark(2))
+""",
         ]
         for source in programs:
             with self.subTest(source=source):
                 bytecode = self.run_source(source, "run")
                 interpreted = self.run_source(source, "run-ir")
+                optimized = self.run_source(source, "run-ir", "--opt")
                 self.assertEqual(bytecode.returncode, 0, bytecode.stderr)
                 self.assertEqual(interpreted.returncode, 0, interpreted.stderr)
+                self.assertEqual(optimized.returncode, 0, optimized.stderr)
                 self.assertEqual(interpreted.stdout, bytecode.stdout)
+                self.assertEqual(optimized.stdout, bytecode.stdout)
 
     def test_run_ir_differential_runtime_failures_match_bytecode_vm(self):
         cases = [
@@ -293,10 +314,13 @@ while count > 0:
             with self.subTest(source=source):
                 bytecode = self.run_source(source, "run")
                 interpreted = self.run_source(source, "run-ir")
+                optimized = self.run_source(source, "run-ir", "--opt")
                 self.assertNotEqual(bytecode.returncode, 0, bytecode.stdout)
                 self.assertNotEqual(interpreted.returncode, 0, interpreted.stdout)
+                self.assertNotEqual(optimized.returncode, 0, optimized.stdout)
                 self.assertIn(expected, bytecode.stderr)
                 self.assertIn(expected, interpreted.stderr)
+                self.assertIn(expected, optimized.stderr)
 
     def test_check_accepts_nested_functions_and_valid_variable_usage(self):
         result = self.run_source(

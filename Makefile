@@ -12,6 +12,7 @@ SEMANTIC_TEST_TARGET := build/semantic_tests
 RUNTIME_TEST_TARGET := build/runtime_tests
 IR_TEST_TARGET := build/ir_tests
 IR_INTERPRETER_TEST_TARGET := build/ir_interpreter_tests
+IR_OPTIMIZER_TEST_TARGET := build/ir_optimizer_tests
 SEMANTIC_TEST_OBJECTS := \
 	build/tests/semantic_tests.o \
 	build/src/frontend.o \
@@ -25,6 +26,12 @@ IR_TEST_OBJECTS := \
 	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES))
 IR_INTERPRETER_TEST_OBJECTS := \
 	build/tests/ir_interpreter_tests.o \
+	build/src/frontend.o \
+	build/src/backend.o \
+	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
+	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES))
+IR_OPTIMIZER_TEST_OBJECTS := \
+	build/tests/ir_optimizer_tests.o \
 	build/src/frontend.o \
 	build/src/backend.o \
 	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
@@ -48,6 +55,9 @@ $(IR_TEST_TARGET): $(IR_TEST_OBJECTS)
 $(IR_INTERPRETER_TEST_TARGET): $(IR_INTERPRETER_TEST_OBJECTS)
 	$(CXX) $(CXXFLAGS) -Isrc $(IR_INTERPRETER_TEST_OBJECTS) -o $@
 
+$(IR_OPTIMIZER_TEST_TARGET): $(IR_OPTIMIZER_TEST_OBJECTS)
+	$(CXX) $(CXXFLAGS) -Isrc $(IR_OPTIMIZER_TEST_OBJECTS) -o $@
+
 build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
@@ -55,10 +65,11 @@ build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADE
 clean:
 	rm -rf build
 
-test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET) $(IR_INTERPRETER_TEST_TARGET)
+test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET) $(IR_INTERPRETER_TEST_TARGET) $(IR_OPTIMIZER_TEST_TARGET)
 	sh ./tests/smoke.sh ./$(TARGET)
 	python3 tests/test_cpp.py ./$(TARGET)
 	./$(SEMANTIC_TEST_TARGET)
 	./$(RUNTIME_TEST_TARGET)
 	./$(IR_TEST_TARGET)
 	./$(IR_INTERPRETER_TEST_TARGET)
+	./$(IR_OPTIMIZER_TEST_TARGET)

@@ -14,13 +14,15 @@ make
 ./build/rolang tokens examples/hello.rol
 ./build/rolang ast examples/hello.rol
 ./build/rolang ir examples/hello.rol
+./build/rolang ir examples/hello.rol --opt
 ./build/rolang compile examples/hello.rol -o hello.rbc
 ./build/rolang run examples/hello.rol
 ./build/rolang run-ir examples/hello.rol
+./build/rolang run-ir examples/hello.rol --opt
 make test
 ```
 
-`ir` runs semantic validation, lowers the source, verifies the generated intermediate representation, and prints it only when verification succeeds. `run-ir` follows the same frontend and verification pipeline, then directly executes that IR in a separate interpreter. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; the IR commands do not replace that bytecode path, and native machine-code generation is future backend work.
+IR optimization transforms the current compiler's intermediate representation before inspection or interpretation; it is not native machine-code optimization. Both IR commands verify the lowered IR, and `--opt` runs the constant-folding and conservative constant-propagation passes before verifying again. Use `ir --opt` to inspect optimized IR and `run-ir --opt` to execute it. Without `--opt`, both commands retain the unoptimized behavior. The optimizer folds safe literal unary, binary, and truthiness operations and propagates constants only within a basic block after an established constant store. Calls, control-flow merges, loop-carried values, and phi nodes are not folded or propagated across; failing constant operations are retained for runtime error behavior. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; the IR commands do not replace that bytecode path, and native machine-code generation is future backend work.
 
 ## Example
 
