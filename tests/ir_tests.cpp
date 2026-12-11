@@ -358,6 +358,19 @@ void test_verifier_rejects_invalid_function_and_block_identifiers() {
     require(blocks.size() > 1, "test program must contain multiple basic blocks");
     blocks.back().id = blocks.front().id;
     require_rejected(invalid_block_id, "basic-block identifier must match");
+
+    auto invalid_entry_reference = lower_source("def first():\n    return 1\n");
+    for (auto& block : invalid_entry_reference.functions.at(invalid_entry_reference.entry).blocks) {
+        for (auto& instruction : block.instructions) {
+            if (auto* make = std::get_if<rolang::ir::MakeFunction>(&instruction.data)) {
+                make->function = invalid_entry_reference.entry;
+                require_rejected(invalid_entry_reference,
+                                 "cannot reference the module-entry function");
+                return;
+            }
+        }
+    }
+    throw std::runtime_error("test program must contain a function declaration");
 }
 
 } // namespace

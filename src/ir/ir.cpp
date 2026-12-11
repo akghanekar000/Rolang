@@ -299,7 +299,7 @@ Value FunctionBuilder::lower_logical(const Node& node) {
                            is_and ? short_block : right_block}, location(node));
 
     current_ = short_block;
-    Value short_value = emit_constant(is_and, ValueType::Boolean, location(node));
+    Value short_value = emit_constant(!is_and, ValueType::Boolean, location(node));
     const BlockId short_predecessor = *current_;
     branch(merge_block, location(node));
 

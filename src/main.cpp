@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "ir/ir.hpp"
+#include "ir/ir_interpreter.hpp"
 #include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
@@ -22,7 +23,7 @@ static void write_file(const std::string& path, const std::string& data) {
 }
 static void usage() {
     std::cerr << "Rolange C++ compiler\n"
-              << "usage: rolang <tokens|ast|check|ir|compile|run> source.rol [-o output]\n";
+              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir> source.rol [-o output]\n";
 }
 static bool report_semantic_errors(const semantics::AnalysisResult& result) {
     if (!result.has_errors()) return false;
@@ -72,6 +73,21 @@ int main(int argc, char** argv) {
                     return 1;
                 }
                 std::cout<<ir::format(module);
+            }
+            else if(command=="run-ir") {
+                semantics::AnalysisOptions options;
+                options.source_name=source_path;
+                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
+                if(report_semantic_errors(result)) return 1;
+                const ir::Module module=ir::lower(tree,result,source_path);
+                const auto diagnostics=ir::verify(module);
+                if(!diagnostics.empty()) {
+                    for(const auto& diagnostic:diagnostics)
+                        std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
+                    return 1;
+                }
+                ir::Interpreter interpreter;
+                interpreter.run(module);
             }
             else if(command=="compile") {
                 Code code=compile(tree); std::string dest=output_path.empty()?source_path+".rbc":output_path;

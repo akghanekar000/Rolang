@@ -16,10 +16,11 @@ make
 ./build/rolang ir examples/hello.rol
 ./build/rolang compile examples/hello.rol -o hello.rbc
 ./build/rolang run examples/hello.rol
+./build/rolang run-ir examples/hello.rol
 make test
 ```
 
-`ir` runs semantic validation, lowers the source, verifies the generated intermediate representation, and prints it only when verification succeeds. The output includes functions, basic blocks, typed values, and control flow. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; IR inspection does not replace that bytecode path, and native machine-code generation is future backend work.
+`ir` runs semantic validation, lowers the source, verifies the generated intermediate representation, and prints it only when verification succeeds. `run-ir` follows the same frontend and verification pipeline, then directly executes that IR in a separate interpreter. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; the IR commands do not replace that bytecode path, and native machine-code generation is future backend work.
 
 ## Example
 
@@ -45,9 +46,9 @@ The runtime value and type architecture record is in
 
 - `src/frontend.cpp`: source-position-aware lexer with `NEWLINE`, `INDENT`, and `DEDENT`; AST and parser.
 - `src/frontend.hpp`: tokens and AST interface.
-- `src/ir/`: typed IR data model, AST lowering, and IR formatter.
+- `src/ir/`: typed IR data model, AST lowering, verification, formatting, and direct interpretation.
 - `src/backend.cpp`: AST-to-bytecode compiler, readable bytecode emitter, and bytecode VM.
 - `src/backend.hpp`: bytecode and runtime interface.
-- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `ir`, `compile`, `run`).
+- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `ir`, `compile`, `run`, `run-ir`).
 
 The existing `src/*.c` and `rolange.py` are early prototypes retained for history/reference; the Makefile builds the C++17 implementation above. Run the C++ compiler smoke and regression tests with `make test` (requires Python 3 for the test runner).

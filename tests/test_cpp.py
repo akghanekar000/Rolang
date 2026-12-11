@@ -215,6 +215,89 @@ print(value)
     def test_ir_command_reports_semantic_errors(self):
         self.assert_fails("print(True + 1)\n", "semantic error[invalid-operator]", "ir")
 
+    def test_run_ir_executes_the_hello_program_and_matches_vm_output(self):
+        bytecode = subprocess.run(
+            [str(COMPILER), "run", "examples/hello.rol"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        interpreted = subprocess.run(
+            [str(COMPILER), "run-ir", "examples/hello.rol"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(bytecode.returncode, 0, bytecode.stderr)
+        self.assertEqual(interpreted.returncode, 0, interpreted.stderr)
+        self.assertEqual(interpreted.stdout, bytecode.stdout)
+        self.assertEqual(
+            interpreted.stdout.splitlines(),
+            [
+                "Hello from Rolang",
+                "factorial(5) = 120",
+                "3",
+                "2",
+                "1",
+            ],
+        )
+
+    def test_run_ir_runs_semantic_validation_before_execution(self):
+        result = self.run_source("print(missing)\n", "run-ir")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("semantic error[undefined-name]", result.stderr)
+
+    def test_run_ir_differential_outputs_match_bytecode_vm(self):
+        programs = [
+            """\
+def factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+print(factorial(6))
+""",
+            """\
+value = 9007199254740993
+print(value > 9007199254740992.0, 1 == 1.0, True == 1)
+print(-7 // 3, 7 % -3, -5.5 % 2.0)
+""",
+            """\
+def fail():
+    return 1 // 0
+print(False and fail(), True or fail())
+count = 2
+while count > 0:
+    print("tick", count)
+    count = count - 1
+""",
+        ]
+        for source in programs:
+            with self.subTest(source=source):
+                bytecode = self.run_source(source, "run")
+                interpreted = self.run_source(source, "run-ir")
+                self.assertEqual(bytecode.returncode, 0, bytecode.stderr)
+                self.assertEqual(interpreted.returncode, 0, interpreted.stderr)
+                self.assertEqual(interpreted.stdout, bytecode.stdout)
+
+    def test_run_ir_differential_runtime_failures_match_bytecode_vm(self):
+        cases = [
+            ("print(1 / 0)\n", "division by zero"),
+            ("print(9223372036854775807 + 1)\n", "integer overflow"),
+            (
+                "def add(value):\n    return value + 1\nprint(add(True))\n",
+                "numeric operation requires numbers",
+            ),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                bytecode = self.run_source(source, "run")
+                interpreted = self.run_source(source, "run-ir")
+                self.assertNotEqual(bytecode.returncode, 0, bytecode.stdout)
+                self.assertNotEqual(interpreted.returncode, 0, interpreted.stdout)
+                self.assertIn(expected, bytecode.stderr)
+                self.assertIn(expected, interpreted.stderr)
+
     def test_check_accepts_nested_functions_and_valid_variable_usage(self):
         result = self.run_source(
             "value = 3\n"

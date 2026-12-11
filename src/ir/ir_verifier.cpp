@@ -488,6 +488,9 @@ private:
                     report(function, block.id, index, data.result.id,
                            "make_function references invalid function #" +
                                std::to_string(data.function));
+                else if (module_.functions[functions_by_id_.at(data.function)].module_entry)
+                    report(function, block.id, index, data.result.id,
+                           "make_function cannot reference the module-entry function");
             } else if constexpr (std::is_same_v<T, Truthiness>) {
                 if (data.result.type != ValueType::Boolean)
                     report(function, block.id, index, data.result.id,
