@@ -488,7 +488,8 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
                         throw std::runtime_error("return outside a function");
                     return pop();
                 case Op::Trap:
-                    throw std::runtime_error("entered unreachable IR block");
+                    throw std::runtime_error(
+                        ins.text.empty() ? "entered unreachable IR block" : ins.text);
             }
         } catch(const std::exception& e) {
             const std::string message = e.what();

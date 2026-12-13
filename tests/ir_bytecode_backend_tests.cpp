@@ -211,15 +211,14 @@ Module conditional_phi_module(bool condition) {
          {{Constant{{0, ValueType::Boolean}, condition}, {1, 1}},
           {Constant{{1, ValueType::Int64}, std::int64_t{11}}, {1, 5}},
           {Constant{{2, ValueType::Int64}, std::int64_t{22}}, {1, 9}}},
-         Terminator{BranchTruthy{{0, ValueType::Boolean}, 1, 2}, {1, 12}}},
-        {1, {}, Terminator{Branch{3}, {2, 1}}},
-        {2, {}, Terminator{Branch{3}, {3, 1}}},
-        {3,
+         Terminator{BranchTruthy{{0, ValueType::Boolean}, 2, 1}, {1, 12}}},
+        {1, {}, Terminator{Branch{2}, {2, 1}}},
+        {2,
          {{Phi{{3, ValueType::Int64},
-               {{1, {1, ValueType::Int64}}, {2, {2, ValueType::Int64}}}},
+               {{0, {1, ValueType::Int64}}, {1, {2, ValueType::Int64}}}},
            {4, 1}},
           {Phi{{4, ValueType::Int64},
-               {{1, {2, ValueType::Int64}}, {2, {1, ValueType::Int64}}}},
+               {{0, {2, ValueType::Int64}}, {1, {1, ValueType::Int64}}}},
            {4, 5}},
           {LoadVariable{{5, ValueType::Function}, "print"}, {5, 1}},
           {Call{{6, ValueType::Null}, {5, ValueType::Function},
@@ -291,16 +290,16 @@ Module loop_phi_module() {
     return module;
 }
 
-void test_loop_backedge_phi_copies_match_interpreter_order() {
+void test_loop_backedge_parallel_phi_copies() {
     const Module module = loop_phi_module();
     const auto diagnostics = rolang::ir::verify(module);
     require(diagnostics.empty(), "hand-built loop-Phi module must verify");
     const Execution interpreted = run_ir(module);
     const Execution generated = run_vm(rolang::ir::lower_to_bytecode(module));
     require_same_success(interpreted, generated,
-                         "loop backedge Phi copies");
-    require(interpreted.output == std::vector<std::string>{"22 22"},
-            "loop backedge Phi copies should match interpreter instruction order");
+                         "loop backedge parallel Phi copies");
+    require(interpreted.output == std::vector<std::string>{"22 11"},
+            "loop backedge Phi copies should preserve simultaneous SSA values");
 }
 
 void test_runtime_failures_and_optimization() {
@@ -426,15 +425,79 @@ void test_unreachable_trap_and_invalid_ir_rejection() {
             "bytecode trap should preserve the Unreachable source location");
 
     module.functions.front().blocks.front().terminator.reset();
+    bool rejected_invalid_ir = false;
     try {
         (void)lower_to_bytecode(module);
     } catch (const std::exception& error) {
         require(std::string(error.what()).find("IR verification failed") !=
                     std::string::npos,
                 "invalid IR should be rejected with verifier context");
-        return;
+        rejected_invalid_ir = true;
     }
-    throw std::runtime_error("IR bytecode backend accepted invalid IR");
+    require(rejected_invalid_ir, "IR bytecode backend accepted invalid IR");
+
+    Module early_return;
+    early_return.source_name = "module_return.rol";
+    early_return.entry = 0;
+    Function entry;
+    entry.id = 0;
+    entry.name = "<module>";
+    entry.module_entry = true;
+    entry.blocks = {
+        {0,
+         {{LoadVariable{{0, ValueType::Function}, "print"}, {10, 1}},
+          {Constant{{1, ValueType::Int64}, std::int64_t{42}}, {10, 7}},
+          {Call{{2, ValueType::Null}, {0, ValueType::Function},
+                {{1, ValueType::Int64}}},
+           {10, 1}}},
+         Terminator{Return{Value{2, ValueType::Null}}, {10, 15}}},
+        {1, {}, Terminator{Unreachable{}, {11, 1}}}};
+    early_return.functions.push_back(std::move(entry));
+    require(verify(early_return).empty(),
+            "module entry return with a trailing unreachable block should verify");
+    const Execution return_ir = run_ir(early_return);
+    const Execution return_vm =
+        run_vm(lower_to_bytecode(early_return));
+    require_same_success(return_ir, return_vm,
+                         "module-entry early return with trailing bytecode");
+    require(return_vm.output == std::vector<std::string>{"42"},
+            "module-entry return should work when later blocks follow it");
+}
+
+void test_entry_phi_without_predecessor_preserves_error_and_effects() {
+    using namespace rolang::ir;
+    Module module;
+    module.source_name = "entry_phi.rol";
+    module.entry = 0;
+    Function entry;
+    entry.id = 0;
+    entry.name = "<module>";
+    entry.module_entry = true;
+    entry.blocks = {
+        {0,
+         {{LoadVariable{{0, ValueType::Function}, "print"}, {1, 1}},
+          {Constant{{1, ValueType::String}, std::string{"before"}}, {1, 7}},
+          {Call{{2, ValueType::Null}, {0, ValueType::Function},
+                {{1, ValueType::String}}},
+           {1, 1}},
+          {Constant{{3, ValueType::Boolean}, false}, {2, 1}},
+          {Phi{{4, ValueType::Boolean}, {{0, {4, ValueType::Boolean}}}},
+           {2, 5}}},
+         Terminator{BranchTruthy{{3, ValueType::Boolean}, 0, 1}, {2, 10}}},
+        {1, {}, Terminator{Return{}, {3, 1}}}};
+    module.functions.push_back(std::move(entry));
+    require(verify(module).empty(),
+            "entry-block loop Phi should pass structural verification");
+
+    const Execution interpreted = run_ir(module);
+    const Execution generated = run_vm(lower_to_bytecode(module));
+    require_same_failure(interpreted, generated,
+                         "phi instruction has no predecessor block",
+                         "entry Phi without a predecessor");
+    require(generated.output == std::vector<std::string>{"before"},
+            "instructions before an entry Phi should execute before its error");
+    require(generated.error.find("2:5") != std::string::npos,
+            "entry Phi error should preserve the Phi source location");
 }
 
 } // namespace
@@ -443,11 +506,12 @@ int main() {
     try {
         test_source_differential_programs();
         test_conditional_and_multiple_phi_edges();
-        test_loop_backedge_phi_copies_match_interpreter_order();
+        test_loop_backedge_parallel_phi_copies();
         test_runtime_failures_and_optimization();
         test_indirect_function_argument_count_error();
         test_execution_and_recursion_limits();
         test_unreachable_trap_and_invalid_ir_rejection();
+        test_entry_phi_without_predecessor_preserves_error_and_effects();
     } catch (const std::exception& error) {
         std::cerr << "IR bytecode backend test failure: " << error.what() << '\n';
         return 1;

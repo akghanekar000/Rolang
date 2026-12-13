@@ -161,12 +161,29 @@ struct Interpreter::Impl {
                                          ": invalid block target");
             }
             const BasicBlock& block = function.blocks[current_block];
+            TemporaryStorage phi_inputs;
+            if (previous_block) {
+                for (const Instruction& instruction : block.instructions) {
+                    const auto* phi = std::get_if<Phi>(&instruction.data);
+                    if (!phi) continue;
+                    const auto incoming = std::find_if(
+                        phi->incoming.begin(), phi->incoming.end(),
+                        [&](const auto& value) {
+                            return value.first == *previous_block;
+                        });
+                    if (incoming == phi->incoming.end()) continue;
+                    const auto value = temporaries.find(incoming->second.id);
+                    if (value != temporaries.end())
+                        phi_inputs.emplace(value->first, value->second);
+                }
+            }
             for (std::size_t index = 0; index < block.instructions.size(); ++index) {
                 const Instruction& instruction = block.instructions[index];
                 try {
                     tick();
                     execute_instruction(function, instruction, locals,
-                                        temporaries, previous_block, call_depth);
+                                        temporaries, phi_inputs,
+                                        previous_block, call_depth);
                 } catch (const std::exception& error) {
                     throw std::runtime_error(runtime_context(function, block, instruction, index) +
                                              error.what());
@@ -212,6 +229,7 @@ struct Interpreter::Impl {
 
     void execute_instruction(const Function& function, const Instruction& instruction,
                              VariableStorage& locals, TemporaryStorage& temporaries,
+                             const TemporaryStorage& phi_inputs,
                              std::optional<BlockId> previous_block, std::size_t call_depth) {
         std::visit([&](const auto& data) {
             using T = std::decay_t<decltype(data)>;
@@ -288,7 +306,7 @@ struct Interpreter::Impl {
                     throw std::runtime_error("phi has no value for predecessor bb" +
                                              std::to_string(*previous_block));
                 write_temporary(temporaries, data.result,
-                                read_temporary(temporaries, incoming->second));
+                                read_temporary(phi_inputs, incoming->second));
             }
         }, instruction.data);
     }

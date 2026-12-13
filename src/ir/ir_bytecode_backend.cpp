@@ -56,6 +56,20 @@ public:
         std::map<Edge, std::vector<std::size_t>> edge_patches;
         std::map<BlockId, std::size_t> block_addresses;
 
+        const BasicBlock& entry = block(0);
+        const auto first_entry_phi = std::find_if(
+            entry.instructions.begin(), entry.instructions.end(),
+            [](const Instruction& instruction) {
+                return std::holds_alternative<Phi>(instruction.data);
+            });
+        if (first_entry_phi != entry.instructions.end()) {
+            for (auto instruction = entry.instructions.begin();
+                 instruction != first_entry_phi; ++instruction)
+                lower_instruction(*instruction);
+            emit(rolang::Op::Trap, {}, "phi instruction has no predecessor block",
+                 0, first_entry_phi->source);
+        }
+
         for (const BasicBlock& block : function_.blocks) {
             block_addresses.emplace(block.id, code_.instructions.size());
             for (const Instruction& instruction : block.instructions)
@@ -236,11 +250,10 @@ private:
             copies.push_back({incoming->second, phi->result, instruction.source});
         }
 
-        // Match the interpreter's in-order execution of Phi instructions.
-        for (const Copy& copy : copies) {
+        for (const Copy& copy : copies)
             load(copy.source, copy.location, true);
-            store(copy.destination, copy.location);
-        }
+        for (auto copy = copies.rbegin(); copy != copies.rend(); ++copy)
+            store(copy->destination, copy->location);
     }
 };
 
