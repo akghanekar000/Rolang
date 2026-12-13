@@ -4,6 +4,8 @@
 #include "ir/ir_verifier.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <deque>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -164,6 +166,255 @@ bool propagate_function(Function& function, std::size_t& rewrites) {
             if (std::holds_alternative<Call>(instruction.data))
                 known_variables.clear();
         }
+    }
+    return changed;
+}
+
+enum class FactKind { Top, Unknown, Constant };
+
+struct VariableFact {
+    FactKind kind = FactKind::Top;
+    ConstantValue value = std::monostate{};
+};
+
+using VariableState = std::vector<VariableFact>;
+using VariableIndices = std::unordered_map<std::string, std::size_t>;
+using TemporaryFacts = std::unordered_map<TemporaryId, VariableFact>;
+
+VariableFact unknown_fact() {
+    return {FactKind::Unknown, std::monostate{}};
+}
+
+VariableFact constant_fact(const ConstantValue& value) {
+    return {FactKind::Constant, value};
+}
+
+bool same_constant_value(const ConstantValue& left, const ConstantValue& right) {
+    if (left.index() != right.index()) return false;
+    return std::visit([](const auto& left_value, const auto& right_value) {
+        using Left = std::decay_t<decltype(left_value)>;
+        using Right = std::decay_t<decltype(right_value)>;
+        if constexpr (!std::is_same_v<Left, Right>) {
+            return false;
+        } else if constexpr (std::is_same_v<Left, double>) {
+            return left_value == right_value &&
+                   (left_value != 0.0 ||
+                    std::signbit(left_value) == std::signbit(right_value));
+        } else {
+            return left_value == right_value;
+        }
+    }, left, right);
+}
+
+VariableFact meet_facts(const VariableFact& left, const VariableFact& right) {
+    if (left.kind == FactKind::Top) return right;
+    if (right.kind == FactKind::Top) return left;
+    if (left.kind == FactKind::Unknown || right.kind == FactKind::Unknown)
+        return unknown_fact();
+    return same_constant_value(left.value, right.value) ? left : unknown_fact();
+}
+
+bool same_fact(const VariableFact& left, const VariableFact& right) {
+    return left.kind == right.kind &&
+           (left.kind != FactKind::Constant ||
+            same_constant_value(left.value, right.value));
+}
+
+bool same_state(const VariableState& left, const VariableState& right) {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0; index < left.size(); ++index)
+        if (!same_fact(left[index], right[index])) return false;
+    return true;
+}
+
+VariableState transfer_block(
+    BasicBlock& block, VariableState state, const VariableIndices& variable_indices,
+    const ConstantMap& defined_constants, bool rewrite_loads,
+    std::size_t& rewrites, bool& changed) {
+    TemporaryFacts temporary_facts;
+    for (const auto& [id, value] : defined_constants)
+        temporary_facts.emplace(id, constant_fact(value));
+
+    for (Instruction& instruction : block.instructions) {
+        if (const auto* constant = std::get_if<Constant>(&instruction.data)) {
+            temporary_facts[constant->result.id] = constant_fact(constant->value);
+            continue;
+        }
+        if (auto* load = std::get_if<LoadVariable>(&instruction.data)) {
+            const Value result = load->result;
+            const auto variable = variable_indices.find(load->name);
+            VariableFact fact = variable == variable_indices.end()
+                                    ? unknown_fact() : state[variable->second];
+            if (fact.kind == FactKind::Constant &&
+                !type_matches(result.type, fact.value))
+                fact = unknown_fact();
+
+            if (rewrite_loads && fact.kind == FactKind::Constant) {
+                instruction.data = Constant{result, fact.value};
+                temporary_facts[result.id] = fact;
+                ++rewrites;
+                changed = true;
+            } else {
+                temporary_facts[result.id] = fact;
+            }
+            continue;
+        }
+        if (const auto* store = std::get_if<StoreVariable>(&instruction.data)) {
+            const auto variable = variable_indices.find(store->name);
+            if (variable == variable_indices.end()) continue;
+            const auto source = temporary_facts.find(store->source.id);
+            state[variable->second] = source == temporary_facts.end()
+                                          ? unknown_fact() : source->second;
+            continue;
+        }
+        if (const auto* call = std::get_if<Call>(&instruction.data)) {
+            std::fill(state.begin(), state.end(), unknown_fact());
+            temporary_facts[call->result.id] = unknown_fact();
+            continue;
+        }
+
+        const auto result = std::visit(
+            [](const auto& data) -> std::optional<Value> {
+                using T = std::decay_t<decltype(data)>;
+                if constexpr (std::is_same_v<T, StoreVariable>)
+                    return std::nullopt;
+                else
+                    return data.result;
+            },
+            instruction.data);
+        if (result) temporary_facts[result->id] = unknown_fact();
+    }
+    return state;
+}
+
+bool propagate_control_flow_constants(Function& function, std::size_t& rewrites) {
+    if (function.blocks.empty()) return false;
+
+    std::set<std::string> variable_names(function.parameters.begin(),
+                                         function.parameters.end());
+    ConstantMap defined_constants;
+    for (const BasicBlock& block : function.blocks) {
+        for (const Instruction& instruction : block.instructions) {
+            if (const auto* store = std::get_if<StoreVariable>(&instruction.data))
+                variable_names.insert(store->name);
+            else if (const auto* load = std::get_if<LoadVariable>(&instruction.data))
+                variable_names.insert(load->name);
+
+            if (const auto* constant = std::get_if<Constant>(&instruction.data))
+                defined_constants[constant->result.id] = constant->value;
+        }
+    }
+
+    VariableIndices variable_indices;
+    std::size_t next_variable = 0;
+    for (const std::string& name : variable_names)
+        variable_indices.emplace(name, next_variable++);
+
+    const std::size_t block_count = function.blocks.size();
+    std::unordered_map<BlockId, std::size_t> block_indices;
+    for (std::size_t index = 0; index < block_count; ++index)
+        block_indices.emplace(function.blocks[index].id, index);
+    const auto entry = block_indices.find(0);
+    if (entry == block_indices.end()) return false;
+
+    std::vector<std::vector<std::size_t>> successors(block_count);
+    for (std::size_t source = 0; source < block_count; ++source) {
+        const auto& terminator = function.blocks[source].terminator;
+        if (!terminator) continue;
+        const auto add_successor = [&](BlockId target) {
+            const auto found = block_indices.find(target);
+            if (found == block_indices.end()) return;
+            auto& block_successors = successors[source];
+            if (std::find(block_successors.begin(), block_successors.end(),
+                          found->second) == block_successors.end())
+                block_successors.push_back(found->second);
+        };
+        std::visit([&](const auto& data) {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr (std::is_same_v<T, Branch>) {
+                add_successor(data.target);
+            } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                add_successor(data.if_true);
+                add_successor(data.if_false);
+            }
+        }, terminator->data);
+    }
+
+    std::vector<bool> reachable(block_count, false);
+    std::vector<std::size_t> pending{entry->second};
+    while (!pending.empty()) {
+        const std::size_t current = pending.back();
+        pending.pop_back();
+        if (reachable[current]) continue;
+        reachable[current] = true;
+        for (std::size_t successor : successors[current])
+            if (!reachable[successor]) pending.push_back(successor);
+    }
+
+    std::vector<std::vector<std::size_t>> predecessors(block_count);
+    for (std::size_t source = 0; source < block_count; ++source) {
+        if (!reachable[source]) continue;
+        for (std::size_t target : successors[source]) {
+            if (reachable[target])
+                predecessors[target].push_back(source);
+        }
+    }
+
+    const auto make_state = [&](FactKind kind) {
+        return VariableState(variable_names.size(),
+                             VariableFact{kind, std::monostate{}});
+    };
+    const VariableState unknown_state = make_state(FactKind::Unknown);
+    std::vector<VariableState> in_states(block_count, make_state(FactKind::Top));
+    std::vector<VariableState> out_states(block_count, make_state(FactKind::Top));
+    std::deque<std::size_t> worklist;
+    std::vector<bool> queued(block_count, false);
+    for (std::size_t index = 0; index < block_count; ++index) {
+        if (!reachable[index]) continue;
+        if (index == entry->second) in_states[index] = unknown_state;
+        worklist.push_back(index);
+        queued[index] = true;
+    }
+
+    while (!worklist.empty()) {
+        const std::size_t index = worklist.front();
+        worklist.pop_front();
+        queued[index] = false;
+
+        VariableState next_in = index == entry->second
+                                    ? unknown_state : make_state(FactKind::Top);
+        for (std::size_t predecessor : predecessors[index]) {
+            for (std::size_t variable = 0; variable < next_in.size(); ++variable)
+                next_in[variable] = meet_facts(next_in[variable],
+                                               out_states[predecessor][variable]);
+        }
+        bool ignored_change = false;
+        std::size_t ignored_rewrites = 0;
+        VariableState next_out = transfer_block(
+            function.blocks[index], next_in, variable_indices, defined_constants,
+            false, ignored_rewrites, ignored_change);
+
+        const bool changed = !same_state(next_in, in_states[index]) ||
+                             !same_state(next_out, out_states[index]);
+        in_states[index] = std::move(next_in);
+        out_states[index] = std::move(next_out);
+        if (!changed) continue;
+        for (std::size_t successor : successors[index]) {
+            if (reachable[successor] && !queued[successor]) {
+                worklist.push_back(successor);
+                queued[successor] = true;
+            }
+        }
+    }
+
+    bool changed = false;
+    for (std::size_t index = 0; index < block_count; ++index) {
+        if (!reachable[index]) continue;
+        bool block_changed = false;
+        (void)transfer_block(function.blocks[index], in_states[index],
+                             variable_indices, defined_constants, true,
+                             rewrites, block_changed);
+        changed |= block_changed;
     }
     return changed;
 }
@@ -441,6 +692,14 @@ PassResult ConstantPropagationPass::run(Module& module) {
     return result;
 }
 
+PassResult ControlFlowConstantPropagationPass::run(Module& module) {
+    PassResult result{"control-flow-constant-propagation"};
+    for (Function& function : module.functions)
+        result.changed |=
+            propagate_control_flow_constants(function, result.rewrites);
+    return result;
+}
+
 PassResult ControlFlowSimplificationPass::run(Module& module) {
     PassResult result{"control-flow-simplification"};
     for (Function& function : module.functions)
@@ -460,6 +719,7 @@ PassManager make_optimization_pipeline() {
     manager.add(std::make_unique<ConstantFoldingPass>());
     manager.add(std::make_unique<ConstantPropagationPass>());
     manager.add(std::make_unique<ControlFlowSimplificationPass>());
+    manager.add(std::make_unique<ControlFlowConstantPropagationPass>());
     manager.add(std::make_unique<DeadCodeEliminationPass>());
     return manager;
 }

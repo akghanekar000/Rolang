@@ -46,6 +46,11 @@ public:
     PassResult run(Module& module) override;
 };
 
+class ControlFlowConstantPropagationPass final : public OptimizationPass {
+public:
+    PassResult run(Module& module) override;
+};
+
 class ControlFlowSimplificationPass final : public OptimizationPass {
 public:
     PassResult run(Module& module) override;

@@ -63,6 +63,17 @@ std::size_t count_blocks(const rolang::ir::Module& module) {
     return count;
 }
 
+std::size_t count_variable_loads(const rolang::ir::Function& function,
+                                 const std::string& name) {
+    std::size_t count = 0;
+    for (const auto& block : function.blocks)
+        for (const auto& instruction : block.instructions)
+            if (const auto* load = std::get_if<rolang::ir::LoadVariable>(&instruction.data);
+                load && load->name == name)
+                ++count;
+    return count;
+}
+
 std::vector<std::string> execute(rolang::ir::Module& module) {
     require_verified(module);
     rolang::ir::Interpreter interpreter({1'000'000, 128, false});
@@ -201,7 +212,7 @@ void test_constant_propagation_and_reassignment() {
             "unoptimized test IR should contain variable loads");
     const auto report = optimize(module);
     require(report.changed(), "constant propagation should report changes");
-    require(report.passes.size() == 4 &&
+    require(report.passes.size() == 5 &&
                 report.passes[1].name == "constant-propagation" &&
                 report.passes[1].changed,
             "optimization report should identify constant propagation");
@@ -266,7 +277,7 @@ void test_constant_true_and_false_branches() {
         auto unoptimized = lower_source(item.first);
         auto module = unoptimized;
         const auto report = optimize(module);
-        require(report.passes.size() == 4 &&
+        require(report.passes.size() == 5 &&
                     report.passes[2].name == "control-flow-simplification" &&
                     report.passes[2].changed && report.passes[2].rewrites > 0,
                 "optimization report should describe control-flow simplification");
@@ -437,6 +448,198 @@ void test_propagation_does_not_cross_function_boundaries() {
     require(execute(module).empty(), "test function should not print output");
 }
 
+const rolang::ir::Function& function_named(
+    const rolang::ir::Module& module, const char* name) {
+    for (const auto& function : module.functions)
+        if (function.name == name) return function;
+    throw std::runtime_error(std::string("missing IR function '") + name + "'");
+}
+
+void test_control_flow_propagation_across_stable_branch_merges() {
+    auto unoptimized = lower_source(
+        "def read(flag):\n"
+        "    value = 17\n"
+        "    if flag:\n"
+        "        pass\n"
+        "    else:\n"
+        "        pass\n"
+        "    return value\n"
+        "print(read(True))\n");
+    auto optimized = unoptimized;
+    const auto report = optimize(optimized);
+    require(report.passes[3].name == "control-flow-constant-propagation" &&
+                report.passes[3].changed && report.passes[3].rewrites > 0,
+            "control-flow propagation should report loads proven constant at a merge");
+    require(count_variable_loads(function_named(optimized, "read"), "value") == 0,
+            "a value unchanged along every branch should propagate past the merge");
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"17"},
+            "safe branch-merge propagation should preserve function output");
+}
+
+void test_control_flow_propagation_rejects_ambiguous_merges() {
+    for (const auto& source : std::vector<std::string>{
+             "def choose(flag):\n"
+             "    if flag:\n"
+             "        value = 1\n"
+             "    else:\n"
+             "        value = 2\n"
+             "    return value\n"
+             "print(choose(True))\n",
+             "def choose(flag, other):\n"
+             "    if flag:\n"
+             "        value = 1\n"
+             "    else:\n"
+             "        value = other\n"
+             "    return value\n"
+             "print(choose(True, 9))\n",
+             "def choose(flag):\n"
+             "    if flag:\n"
+             "        value = 0.0\n"
+             "    else:\n"
+             "        value = -0.0\n"
+             "    return value\n"
+             "print(choose(False))\n"}) {
+        auto unoptimized = lower_source(source);
+        auto optimized = unoptimized;
+        optimize(optimized);
+        require(count_variable_loads(function_named(optimized, "choose"), "value") == 1,
+                "differing or unknown predecessor values must not propagate at a merge");
+        require_same_output(unoptimized, optimized);
+    }
+}
+
+void test_control_flow_propagation_respects_branch_specific_values() {
+    auto unoptimized = lower_source(
+        "def choose(flag):\n"
+        "    value = 5\n"
+        "    if flag:\n"
+        "        value = 7\n"
+        "        selected = value\n"
+        "    else:\n"
+        "        selected = value\n"
+        "    return selected\n"
+        "print(choose(True))\n"
+        "print(choose(False))\n");
+    auto optimized = unoptimized;
+    optimize(optimized);
+    const auto& function = function_named(optimized, "choose");
+    require(count_variable_loads(function, "value") == 0,
+            "each branch-specific value should propagate where it is proven");
+    require(count_variable_loads(function, "selected") == 1,
+            "different branch values must remain unknown after their merge");
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"7", "5"},
+            "branch-specific propagation should preserve both branch results");
+}
+
+void test_control_flow_propagation_handles_loop_fixed_points() {
+    auto changing_unoptimized = lower_source(
+        "def changing(limit):\n"
+        "    value = 1\n"
+        "    while limit:\n"
+        "        value = 2\n"
+        "        limit = 0\n"
+        "    return value\n"
+        "print(changing(1))\n");
+    auto changing_optimized = changing_unoptimized;
+    optimize(changing_optimized);
+    require(count_variable_loads(
+                function_named(changing_optimized, "changing"), "value") == 1,
+            "a loop back-edge with a different value must block propagation after the loop");
+    require_same_output(changing_unoptimized, changing_optimized);
+
+    auto stable_unoptimized = lower_source(
+        "def stable(limit):\n"
+        "    value = 4\n"
+        "    while limit:\n"
+        "        limit = 0\n"
+        "    return value\n"
+        "print(stable(1))\n");
+    auto stable_optimized = stable_unoptimized;
+    optimize(stable_optimized);
+    require(count_variable_loads(
+                function_named(stable_optimized, "stable"), "value") == 0,
+            "a loop-invariant value may propagate when entry and back-edge facts agree");
+    require_same_output(stable_unoptimized, stable_optimized);
+    require(execute(stable_optimized) == std::vector<std::string>{"4"},
+            "loop-invariant propagation should preserve output");
+}
+
+void test_control_flow_propagation_handles_nested_merges() {
+    auto unoptimized = lower_source(
+        "def nested(first, second):\n"
+        "    value = 9\n"
+        "    if first:\n"
+        "        if second:\n"
+        "            pass\n"
+        "        else:\n"
+        "            pass\n"
+        "    else:\n"
+        "        pass\n"
+        "    return value\n"
+        "print(nested(True, False))\n");
+    auto optimized = unoptimized;
+    optimize(optimized);
+    require(count_variable_loads(function_named(optimized, "nested"), "value") == 0,
+            "constants should survive nested branches and multiple merge points");
+    require_same_output(unoptimized, optimized);
+}
+
+void test_control_flow_propagation_ignores_unreachable_predecessors() {
+    auto unoptimized = empty_module();
+    auto& blocks = unoptimized.functions.front().blocks;
+    blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{1}, {1, 1}};
+
+    rolang::ir::BasicBlock reachable_store;
+    reachable_store.id = 1;
+    reachable_store.instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{5}},
+         {2, 1}},
+        {rolang::ir::StoreVariable{"value", {0, rolang::ir::ValueType::Int64}},
+         {2, 1}}};
+    reachable_store.terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{3}, {2, 5}};
+    blocks.push_back(std::move(reachable_store));
+
+    rolang::ir::BasicBlock unreachable_store;
+    unreachable_store.id = 2;
+    unreachable_store.instructions = {
+        {rolang::ir::Constant{{1, rolang::ir::ValueType::Int64}, std::int64_t{99}},
+         {3, 1}},
+        {rolang::ir::StoreVariable{"value", {1, rolang::ir::ValueType::Int64}},
+         {3, 1}}};
+    unreachable_store.terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{3}, {3, 5}};
+    blocks.push_back(std::move(unreachable_store));
+
+    rolang::ir::BasicBlock merge;
+    merge.id = 3;
+    merge.instructions = {
+        {rolang::ir::LoadVariable{{2, rolang::ir::ValueType::Int64}, "value"}, {4, 1}},
+        {rolang::ir::LoadVariable{{3, rolang::ir::ValueType::Function}, "print"}, {4, 7}},
+        {rolang::ir::Call{{4, rolang::ir::ValueType::Null},
+                          {3, rolang::ir::ValueType::Function},
+                          {{2, rolang::ir::ValueType::Int64}}},
+         {4, 1}}};
+    merge.terminator = rolang::ir::Terminator{rolang::ir::Return{}, {4, 15}};
+    blocks.push_back(std::move(merge));
+
+    auto optimized = unoptimized;
+    require_verified(optimized);
+    rolang::ir::ControlFlowConstantPropagationPass pass;
+    const auto result = pass.run(optimized);
+    require(result.changed && result.rewrites == 1,
+            "reachable facts should propagate despite a conflicting unreachable predecessor");
+    require(!count_variable_loads(optimized.functions.front(), "value"),
+            "loads must use only reachable predecessor facts");
+    require_verified(optimized);
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"5"},
+            "unreachable predecessor facts must not affect runtime behavior");
+}
+
 void test_runtime_errors_are_not_folded_away() {
     for (const auto& item : std::vector<std::pair<std::string, std::string>>{
              {"print(9223372036854775807 + 1)\n", "integer overflow"},
@@ -526,9 +729,9 @@ void test_dead_phi_removal_reaches_a_fixed_point() {
 
     auto pipeline = rolang::ir::make_optimization_pipeline();
     const auto report = pipeline.run_verified(pipeline_module);
-    require(report.passes.size() == 4 &&
-                report.passes[3].name == "dead-code-elimination" &&
-                report.passes[3].changed && report.passes[3].rewrites == 2,
+    require(report.passes.size() == 5 &&
+                report.passes[4].name == "dead-code-elimination" &&
+                report.passes[4].changed && report.passes[4].rewrites == 2,
             "PassManager should report and accumulate exact DCE rewrites across iterations");
 }
 
@@ -626,9 +829,9 @@ void test_unused_arithmetic_errors_and_execution_are_preserved() {
     auto optimized_error_module = error_module;
     auto pipeline = rolang::ir::make_optimization_pipeline();
     const auto report = pipeline.run_verified(optimized_error_module);
-    require(report.passes.size() == 4 &&
-                report.passes[3].name == "dead-code-elimination" &&
-                report.passes[3].changed == false,
+    require(report.passes.size() == 5 &&
+                report.passes[4].name == "dead-code-elimination" &&
+                report.passes[4].changed == false,
             "pipeline should report the DCE pass without removing unused trapping arithmetic");
     require_runtime_error(error_module, optimized_error_module, "division by zero");
     require(count_instructions<rolang::ir::BinaryOperation>(optimized_error_module) == 1,
@@ -777,7 +980,7 @@ void test_run_verified_rejects_invalid_input_before_running_passes() {
 void test_normal_pipeline_still_verifies_successfully() {
     auto module = lower_source("print(1 + 2)\n");
     const auto report = optimize(module);
-    require(report.passes.size() == 4 &&
+    require(report.passes.size() == 5 &&
                 report.passes.back().name == "dead-code-elimination",
             "normal optimization pipeline should retain its expected pass order");
     require_verified(module);
@@ -798,6 +1001,12 @@ int main() {
         test_optimized_execution_matches_unoptimized_control_flow();
         test_calls_invalidate_variable_constants();
         test_propagation_does_not_cross_function_boundaries();
+        test_control_flow_propagation_across_stable_branch_merges();
+        test_control_flow_propagation_rejects_ambiguous_merges();
+        test_control_flow_propagation_respects_branch_specific_values();
+        test_control_flow_propagation_handles_loop_fixed_points();
+        test_control_flow_propagation_handles_nested_merges();
+        test_control_flow_propagation_ignores_unreachable_predecessors();
         test_runtime_errors_are_not_folded_away();
         test_dead_constants_and_make_function_are_removed();
         test_dead_phi_removal_reaches_a_fixed_point();
