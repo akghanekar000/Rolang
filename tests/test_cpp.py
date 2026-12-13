@@ -316,6 +316,53 @@ while value > 0:
         self.assertEqual(result.stdout, "")
         self.assertIn("semantic error[undefined-name]", result.stderr)
 
+    def test_ir_commands_share_parse_and_semantic_diagnostics(self):
+        for source in (
+            "if True:\nprint(1)\n",
+            "print(missing)\n",
+            "def add(value, value):\n    return value\n",
+        ):
+            with self.subTest(source=source):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "program.rol"
+                    path.write_text(source, encoding="utf-8")
+                    results = [
+                        subprocess.run(
+                            [str(COMPILER), command, str(path)],
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                        )
+                        for command in ("ir", "run-ir", "run-ir-vm")
+                    ]
+                for result in results:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                self.assertEqual(results[0].stderr, results[1].stderr)
+                self.assertEqual(results[1].stderr, results[2].stderr)
+
+    def test_ir_commands_keep_execution_engines_distinct(self):
+        source = "print(1 // 0)\n"
+        direct = self.run_source(source, "run-ir")
+        generated = self.run_source(source, "run-ir-vm")
+        ast_vm = self.run_source(source, "run")
+        for result in (direct, generated, ast_vm):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("division by zero", result.stderr)
+        self.assertIn("IR runtime error in function", direct.stderr)
+        self.assertIn("line 1:", generated.stderr)
+        self.assertIn("line 1:", ast_vm.stderr)
+        self.assertNotIn("IR runtime error", generated.stderr)
+
+    def test_ir_command_prints_verified_ir_and_opt_flag_remains_scoped(self):
+        source = "print(1 + 2)\n"
+        result = self.run_source(source, "ir")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("module "))
+        self.assertIn("function @<module>#0()", result.stdout)
+        self.assertEqual(self.run_source(source, "run", "--opt").returncode, 2)
+        self.assertEqual(self.run_source(source, "compile", "--opt").returncode, 2)
+
     def test_run_ir_differential_outputs_match_bytecode_vm(self):
         programs = [
             """\

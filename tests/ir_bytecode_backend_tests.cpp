@@ -3,6 +3,7 @@
 #include "ir/ir_bytecode_backend.hpp"
 #include "ir/ir_interpreter.hpp"
 #include "ir/ir_optimizer.hpp"
+#include "ir/ir_pipeline.hpp"
 #include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
@@ -500,6 +501,43 @@ void test_entry_phi_without_predecessor_preserves_error_and_effects() {
             "entry Phi error should preserve the Phi source location");
 }
 
+void test_shared_ir_preparation_pipeline() {
+    const std::string source = "value = 1 + 2\nprint(value)\n";
+    const auto unoptimized = rolang::ir::prepare_source(
+        source, "pipeline.rol");
+    const auto optimized = rolang::ir::prepare_source(
+        source, "pipeline.rol", true);
+    require(unoptimized.success() && optimized.success(),
+            "shared pipeline should prepare valid source with or without optimization");
+    require(rolang::ir::verify(*unoptimized.module).empty() &&
+                rolang::ir::verify(*optimized.module).empty(),
+            "shared pipeline results should both be verifier-valid");
+
+    rolang::ir::Module invalid;
+    invalid.source_name = "invalid_pipeline.rol";
+    invalid.entry = 0;
+    rolang::ir::Function entry;
+    entry.id = 0;
+    entry.name = "<module>";
+    entry.module_entry = true;
+    entry.blocks = {{0, {}, std::nullopt}};
+    invalid.functions.push_back(std::move(entry));
+    const auto rejected =
+        rolang::ir::prepare_module(std::move(invalid));
+    require(!rejected.success() && rejected.diagnostics.size() == 1 &&
+                rejected.diagnostics.front().find("missing its terminator") !=
+                    std::string::npos,
+            "shared module preparation should return verifier diagnostics for invalid IR");
+
+    const auto invalid_source = rolang::ir::prepare_source(
+        "print(missing)\n", "pipeline.rol");
+    require(!invalid_source.success() &&
+                invalid_source.diagnostics.size() == 1 &&
+                invalid_source.diagnostics.front().find(
+                    "pipeline.rol:1:7: semantic error[undefined-name]") == 0,
+            "shared source preparation should return semantic diagnostics with locations");
+}
+
 } // namespace
 
 int main() {
@@ -512,6 +550,7 @@ int main() {
         test_execution_and_recursion_limits();
         test_unreachable_trap_and_invalid_ir_rejection();
         test_entry_phi_without_predecessor_preserves_error_and_effects();
+        test_shared_ir_preparation_pipeline();
     } catch (const std::exception& error) {
         std::cerr << "IR bytecode backend test failure: " << error.what() << '\n';
         return 1;

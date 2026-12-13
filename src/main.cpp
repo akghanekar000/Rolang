@@ -2,8 +2,7 @@
 #include "ir/ir.hpp"
 #include "ir/ir_bytecode_backend.hpp"
 #include "ir/ir_interpreter.hpp"
-#include "ir/ir_optimizer.hpp"
-#include "ir/ir_verifier.hpp"
+#include "ir/ir_pipeline.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
 #include <fstream>
@@ -57,6 +56,27 @@ int main(int argc, char** argv) {
         std::string source=read_file(source_path);
         if(command=="tokens") {
             for(const auto& t:tokenize(source)) std::cout<<t.line<<":"<<t.column<<" "<<token_kind_name(t.kind)<<" "<<t.text<<"\n";
+        } else if(command=="ir" || command=="run-ir" ||
+                  command=="run-ir-vm") {
+            ir::PreparationResult prepared =
+                ir::prepare_source(source, source_path, optimize_ir);
+            if (!prepared.success()) {
+                for (const std::string& diagnostic : prepared.diagnostics)
+                    std::cerr << diagnostic << "\n";
+                return 1;
+            }
+
+            const ir::Module& module = *prepared.module;
+            if (command == "ir") {
+                std::cout << ir::format(module);
+            } else if (command == "run-ir") {
+                ir::Interpreter interpreter;
+                interpreter.run(module);
+            } else {
+                Code code = ir::lower_to_bytecode(module);
+                VM vm;
+                vm.run(code);
+            }
         } else {
             Node tree=parse(tokenize(source));
             if(command=="check") {
@@ -67,59 +87,6 @@ int main(int argc, char** argv) {
                 std::cout<<source_path<<": syntax OK\n";
             }
             else if(command=="ast") std::cout<<ast_to_string(tree);
-            else if(command=="ir") {
-                semantics::AnalysisOptions options;
-                options.source_name=source_path;
-                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
-                if(report_semantic_errors(result)) return 1;
-                ir::Module module=ir::lower(tree,result,source_path);
-                if(optimize_ir) {
-                    auto passes=ir::make_optimization_pipeline();
-                    (void)passes.run_verified(module);
-                } else {
-                    const auto diagnostics=ir::verify(module);
-                    if(!diagnostics.empty()) {
-                        for(const auto& diagnostic:diagnostics)
-                            std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
-                        return 1;
-                    }
-                }
-                std::cout<<ir::format(module);
-            }
-            else if(command=="run-ir") {
-                semantics::AnalysisOptions options;
-                options.source_name=source_path;
-                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
-                if(report_semantic_errors(result)) return 1;
-                ir::Module module=ir::lower(tree,result,source_path);
-                if(optimize_ir) {
-                    auto passes=ir::make_optimization_pipeline();
-                    (void)passes.run_verified(module);
-                } else {
-                    const auto diagnostics=ir::verify(module);
-                    if(!diagnostics.empty()) {
-                        for(const auto& diagnostic:diagnostics)
-                            std::cerr<<ir::format_diagnostic(diagnostic)<<"\n";
-                        return 1;
-                    }
-                }
-                ir::Interpreter interpreter;
-                interpreter.run(module);
-            }
-            else if(command=="run-ir-vm") {
-                semantics::AnalysisOptions options;
-                options.source_name=source_path;
-                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
-                if(report_semantic_errors(result)) return 1;
-                ir::Module module=ir::lower(tree,result,source_path);
-                if(optimize_ir) {
-                    auto passes=ir::make_optimization_pipeline();
-                    (void)passes.run_verified(module);
-                }
-                Code code=ir::lower_to_bytecode(module);
-                VM vm;
-                vm.run(code);
-            }
             else if(command=="compile") {
                 Code code=compile(tree); std::string dest=output_path.empty()?source_path+".rbc":output_path;
                 write_file(dest,disassemble(code)); std::cout<<"compiled "<<source_path<<" -> "<<dest<<"\n";
