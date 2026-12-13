@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "ir/ir.hpp"
+#include "ir/ir_bytecode_backend.hpp"
 #include "ir/ir_interpreter.hpp"
 #include "ir/ir_optimizer.hpp"
 #include "ir/ir_verifier.hpp"
@@ -24,8 +25,8 @@ static void write_file(const std::string& path, const std::string& data) {
 }
 static void usage() {
     std::cerr << "Rolange C++ compiler\n"
-              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir> source.rol [-o output] [--opt]\n"
-              << "       --opt is supported only by ir and run-ir\n";
+              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir|run-ir-vm> source.rol [-o output] [--opt]\n"
+              << "       --opt is supported only by ir, run-ir, and run-ir-vm\n";
 }
 static bool report_semantic_errors(const semantics::AnalysisResult& result) {
     if (!result.has_errors()) return false;
@@ -50,7 +51,8 @@ int main(int argc, char** argv) {
         else if(std::string(argv[i])=="--opt") optimize_ir=true;
         else { usage(); return 2; }
     }
-    if(optimize_ir && command!="ir" && command!="run-ir") { usage(); return 2; }
+    if(optimize_ir && command!="ir" && command!="run-ir" &&
+       command!="run-ir-vm") { usage(); return 2; }
     try {
         std::string source=read_file(source_path);
         if(command=="tokens") {
@@ -103,6 +105,20 @@ int main(int argc, char** argv) {
                 }
                 ir::Interpreter interpreter;
                 interpreter.run(module);
+            }
+            else if(command=="run-ir-vm") {
+                semantics::AnalysisOptions options;
+                options.source_name=source_path;
+                const auto result=semantics::SemanticAnalyzer{}.analyze(tree,options);
+                if(report_semantic_errors(result)) return 1;
+                ir::Module module=ir::lower(tree,result,source_path);
+                if(optimize_ir) {
+                    auto passes=ir::make_optimization_pipeline();
+                    (void)passes.run_verified(module);
+                }
+                Code code=ir::lower_to_bytecode(module);
+                VM vm;
+                vm.run(code);
             }
             else if(command=="compile") {
                 Code code=compile(tree); std::string dest=output_path.empty()?source_path+".rbc":output_path;

@@ -260,7 +260,7 @@ std::int64_t integer_power(std::int64_t base, std::uint64_t exponent) {
     return result;
 }
 std::string op_name(Op op) {
-    switch(op) { case Op::Constant:return "CONST"; case Op::Load:return "LOAD"; case Op::Store:return "STORE"; case Op::Pop:return "POP"; case Op::Unary:return "UNARY"; case Op::Binary:return "BINARY"; case Op::ToBool:return "TO_BOOL"; case Op::JumpFalse:return "JUMP_IF_FALSE"; case Op::Jump:return "JUMP"; case Op::MakeFunction:return "MAKE_FUNCTION"; case Op::Call:return "CALL"; case Op::Return:return "RETURN"; case Op::Nop:return "NOP"; } return "?";
+    switch(op) { case Op::Constant:return "CONST"; case Op::Load:return "LOAD"; case Op::Store:return "STORE"; case Op::Pop:return "POP"; case Op::Unary:return "UNARY"; case Op::Binary:return "BINARY"; case Op::ToBool:return "TO_BOOL"; case Op::JumpFalse:return "JUMP_IF_FALSE"; case Op::Jump:return "JUMP"; case Op::MakeFunction:return "MAKE_FUNCTION"; case Op::Call:return "CALL"; case Op::Return:return "RETURN"; case Op::Nop:return "NOP"; case Op::Trap:return "TRAP"; } return "?";
 }
 void validate_code(const Code& code) {
     for (const auto& ins : code.instructions) {
@@ -281,7 +281,7 @@ void validate_code(const Code& code) {
                 break;
             case Op::Constant: case Op::Load: case Op::Store: case Op::Pop:
             case Op::Unary: case Op::Binary: case Op::ToBool: case Op::Return:
-            case Op::Nop:
+            case Op::Nop: case Op::Trap:
                 break;
             default:
                 invalid("invalid opcode in bytecode");
@@ -429,7 +429,8 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
     for (std::size_t ip=0; ip<code.instructions.size();) {
         const auto& ins=code.instructions[ip++];
         try {
-            if (++steps_ > max_instructions) throw std::runtime_error("execution limit exceeded");
+            if (ins.counts_toward_limit && ++steps_ > max_instructions)
+                throw std::runtime_error("execution limit exceeded");
             switch(ins.op) {
                 case Op::Constant: stack.push_back(ins.value); break;
                 case Op::Load:
@@ -482,8 +483,12 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
                     break;
                 }
                 case Op::Return:
-                    if(module && ip != code.instructions.size()) throw std::runtime_error("return outside a function");
+                    if(module && !code.allow_module_return &&
+                       ip != code.instructions.size())
+                        throw std::runtime_error("return outside a function");
                     return pop();
+                case Op::Trap:
+                    throw std::runtime_error("entered unreachable IR block");
             }
         } catch(const std::exception& e) {
             const std::string message = e.what();

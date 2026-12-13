@@ -274,8 +274,44 @@ else:
             ],
         )
 
+    def test_run_ir_vm_executes_verified_ir_bytecode(self):
+        source = """\
+def factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+print(factorial(6))
+value = 3
+while value > 0:
+    print(value)
+    value = value - 1
+"""
+        bytecode = self.run_source(source, "run")
+        generated = self.run_source(source, "run-ir-vm")
+        optimized = self.run_source(source, "run-ir-vm", "--opt")
+        self.assertEqual(bytecode.returncode, 0, bytecode.stderr)
+        self.assertEqual(generated.returncode, 0, generated.stderr)
+        self.assertEqual(optimized.returncode, 0, optimized.stderr)
+        self.assertEqual(generated.stdout, bytecode.stdout)
+        self.assertEqual(optimized.stdout, bytecode.stdout)
+
+    def test_run_ir_vm_preserves_runtime_errors_and_source_locations(self):
+        source = "print(1 // 0)\n"
+        for options in ((), ("--opt",)):
+            with self.subTest(options=options):
+                result = self.run_source(source, "run-ir-vm", *options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("division by zero", result.stderr)
+                self.assertIn("line 1:", result.stderr)
+
     def test_run_ir_runs_semantic_validation_before_execution(self):
         result = self.run_source("print(missing)\n", "run-ir")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("semantic error[undefined-name]", result.stderr)
+
+    def test_run_ir_vm_runs_semantic_validation_before_execution(self):
+        result = self.run_source("print(missing)\n", "run-ir-vm")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("semantic error[undefined-name]", result.stderr)

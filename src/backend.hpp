@@ -51,7 +51,10 @@ public:
     static Value binary(const std::string& op, const Value& left, const Value& right);
 };
 
-enum class Op { Constant, Load, Store, Pop, Unary, Binary, ToBool, JumpFalse, Jump, MakeFunction, Call, Return, Nop };
+enum class Op {
+    Constant, Load, Store, Pop, Unary, Binary, ToBool, JumpFalse, Jump,
+    MakeFunction, Call, Return, Nop, Trap
+};
 struct Instruction {
     Op op;
     Value value{};
@@ -60,8 +63,14 @@ struct Instruction {
     int line = 1;
     std::shared_ptr<Code> function_code;
     int column = 1;
+    bool counts_toward_limit = true;
 };
-struct Code { std::string name; std::vector<std::string> params; std::vector<Instruction> instructions; };
+struct Code {
+    std::string name;
+    std::vector<std::string> params;
+    std::vector<Instruction> instructions;
+    bool allow_module_return = false;
+};
 Code compile(const Node& root);
 std::string disassemble(const Code& code);
 class VM {

@@ -19,10 +19,14 @@ make
 ./build/rolang run examples/hello.rol
 ./build/rolang run-ir examples/hello.rol
 ./build/rolang run-ir examples/hello.rol --opt
+./build/rolang run-ir-vm examples/hello.rol
+./build/rolang run-ir-vm examples/hello.rol --opt
 make test
 ```
 
-IR optimization transforms the current compiler's intermediate representation before inspection or interpretation; it is not native machine-code optimization. Both IR commands verify the lowered IR, and `--opt` runs the constant-folding and conservative constant-propagation passes before verifying again. Use `ir --opt` to inspect optimized IR and `run-ir --opt` to execute it. Without `--opt`, both commands retain the unoptimized behavior. The optimizer folds safe literal unary, binary, and truthiness operations and propagates constants only within a basic block after an established constant store. Calls, control-flow merges, loop-carried values, and phi nodes are not folded or propagated across; failing constant operations are retained for runtime error behavior. `compile` continues to write a readable, versioned bytecode listing. `run` compiles source in memory and executes it in the Rolange VM; the IR commands do not replace that bytecode path, and native machine-code generation is future backend work.
+IR optimization transforms the compiler's intermediate representation before inspection or execution; it is not native machine-code optimization. The IR commands verify the lowered IR, and `--opt` runs the optimization pipeline before execution or inspection. Use `ir --opt` to inspect optimized IR, `run-ir --opt` to execute it in the direct IR interpreter, or `run-ir-vm --opt` to execute optimized IR after lowering it to VM bytecode. Without `--opt`, both execution commands use unoptimized IR. The optimizer preserves failing operations when folding could change runtime errors.
+
+`run` continues to compile the AST directly to bytecode and execute it in the Rolange VM. `run-ir-vm` is a separate path: it lowers and verifies IR, converts IR temporaries to private VM variables, and runs the resulting bytecode in the same VM. Phi values are copied on the actual predecessor edge, including conditional edges and loop backedges. `run-ir` remains the direct IR interpreter path. `compile` continues to write a readable, versioned bytecode listing; it is not a serialized executable. Native machine-code generation is future backend work.
 
 ## Example
 
@@ -49,8 +53,9 @@ The runtime value and type architecture record is in
 - `src/frontend.cpp`: source-position-aware lexer with `NEWLINE`, `INDENT`, and `DEDENT`; AST and parser.
 - `src/frontend.hpp`: tokens and AST interface.
 - `src/ir/`: typed IR data model, AST lowering, verification, formatting, and direct interpretation.
+- `src/ir/ir_bytecode_backend.cpp`: verified IR-to-bytecode lowering for execution in the existing VM.
 - `src/backend.cpp`: AST-to-bytecode compiler, readable bytecode emitter, and bytecode VM.
 - `src/backend.hpp`: bytecode and runtime interface.
-- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `ir`, `compile`, `run`, `run-ir`).
+- `src/main.cpp`: CLI driver (`tokens`, `ast`, `check`, `ir`, `compile`, `run`, `run-ir`, `run-ir-vm`).
 
 The existing `src/*.c` and `rolange.py` are early prototypes retained for history/reference; the Makefile builds the C++17 implementation above. Run the C++ compiler smoke and regression tests with `make test` (requires Python 3 for the test runner).
