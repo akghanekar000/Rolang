@@ -52,15 +52,30 @@ std::vector<std::string> execute(rolang::ir::Module& module) {
     return interpreter.output();
 }
 
-void require_runtime_error(rolang::ir::Module& module, const std::string& expected) {
+void require_same_output(rolang::ir::Module& unoptimized,
+                         rolang::ir::Module& optimized) {
+    require(execute(unoptimized) == execute(optimized),
+            "optimized IR output should match unoptimized IR execution");
+}
+
+std::string runtime_error_message(rolang::ir::Module& module) {
     try {
         (void)execute(module);
     } catch (const std::exception& error) {
-        require(std::string(error.what()).find(expected) != std::string::npos,
-                "expected runtime error '" + expected + "', got '" + error.what() + "'");
-        return;
+        return error.what();
     }
-    throw std::runtime_error("expected optimized IR runtime error: " + expected);
+    throw std::runtime_error("expected IR runtime error");
+}
+
+void require_runtime_error(rolang::ir::Module& unoptimized,
+                           rolang::ir::Module& optimized,
+                           const std::string& expected) {
+    const std::string before = runtime_error_message(unoptimized);
+    const std::string after = runtime_error_message(optimized);
+    require(before.find(expected) != std::string::npos,
+            "expected unoptimized runtime error '" + expected + "', got '" + before + "'");
+    require(after.find(expected) != std::string::npos,
+            "expected optimized runtime error '" + expected + "', got '" + after + "'");
 }
 
 void test_integer_float_boolean_and_nested_folding() {
@@ -88,14 +103,35 @@ void test_integer_float_boolean_and_nested_folding() {
             "folded results should preserve integer, float, and Boolean values");
 }
 
+void test_unary_string_and_nested_folding() {
+    auto module = lower_source(
+        "print(+2, -3, not False, \"ro\" + \"lang\", -(+2) + 10, "
+        "not (not True), (\"a\" + \"b\") + (\"c\" + \"d\"))\n");
+    require(count_instructions<rolang::ir::UnaryOperation>(module) >= 5,
+            "unoptimized test IR should contain unary operations");
+    require(count_instructions<rolang::ir::BinaryOperation>(module) >= 4,
+            "unoptimized test IR should contain string and nested operations");
+    optimize(module);
+    require(count_instructions<rolang::ir::UnaryOperation>(module) == 0 &&
+                count_instructions<rolang::ir::BinaryOperation>(module) == 0,
+            "constant unary, string, and nested operations should all be folded");
+    require(execute(module) ==
+                std::vector<std::string>{"2 -3 True rolang 8 True abcd"},
+            "unary, string, and nested folds should preserve their values");
+}
+
 void test_constant_propagation_and_reassignment() {
     auto module = lower_source(
         "value = 10\n"
         "first = value + 5\n"
         "value = 20\n"
-        "second = value\n");
-    require(count_instructions<rolang::ir::LoadVariable>(module) == 2 &&
-                count_instructions<rolang::ir::BinaryOperation>(module) == 1,
+        "second = value + 5\n"
+        "value = 30\n"
+        "third = value + 5\n"
+        "print(first, second, third, value)\n");
+    auto unoptimized = module;
+    require(count_instructions<rolang::ir::LoadVariable>(module) >= 7 &&
+                count_instructions<rolang::ir::BinaryOperation>(module) == 3,
             "unoptimized test IR should contain variable loads");
     const auto report = optimize(module);
     require(report.changed(), "constant propagation should report changes");
@@ -103,20 +139,13 @@ void test_constant_propagation_and_reassignment() {
                 report.passes[1].name == "constant-propagation" &&
                 report.passes[1].changed,
             "optimization report should identify constant propagation");
-    require(count_instructions<rolang::ir::LoadVariable>(module) == 0,
-            "loads after constant stores should be propagated within a block");
+        require(count_instructions<rolang::ir::LoadVariable>(module) == 1,
+            "only the print callee load should remain after propagation");
     require(count_instructions<rolang::ir::BinaryOperation>(module) == 0,
             "folding should revisit operations made constant by propagation");
-
-    std::vector<std::int64_t> integer_constants;
-    for (const auto& function : module.functions)
-        for (const auto& block : function.blocks)
-            for (const auto& instruction : block.instructions)
-                if (const auto* constant = std::get_if<rolang::ir::Constant>(&instruction.data))
-                    if (const auto* integer = std::get_if<std::int64_t>(&constant->value))
-                        integer_constants.push_back(*integer);
-    require(integer_constants == std::vector<std::int64_t>{10, 10, 5, 15, 20, 20},
-            "reassignment should update the propagated constant instead of reusing stale data");
+        require_same_output(unoptimized, module);
+        require(execute(module) == std::vector<std::string>{"15 25 35 30"},
+            "each reassignment should replace the previous propagated value");
     require_verified(module);
 }
 
@@ -129,7 +158,9 @@ void test_branches_loops_and_phi_are_conservative() {
         "count = 0\n"
         "while count < 2:\n"
         "    count = count + 1\n"
-        "logic = False and True\n");
+        "logic = False and True\n"
+        "print(value, count, logic)\n");
+    auto unoptimized = module;
     const std::size_t phi_before = count_instructions<rolang::ir::Phi>(module);
     require(phi_before == 1, "test program should lower short-circuit logic to a phi");
     optimize(module);
@@ -155,21 +186,46 @@ void test_branches_loops_and_phi_are_conservative() {
             "constant propagation must not cross a control-flow merge");
     require(loop_load_remains,
             "constant propagation must not assume loop-carried values are invariant");
+    require_same_output(unoptimized, module);
+    require(execute(module) == std::vector<std::string>{"2 2 False"},
+            "optimized branches, loops, and phi execution should preserve results");
 }
 
-void test_calls_are_not_folded() {
+void test_calls_invalidate_variable_constants() {
     auto module = lower_source(
-        "def answer():\n"
-        "    return 40 + 2\n"
-        "value = answer()\n"
-        "print(value)\n");
+        "value = 10\n"
+        "def observe():\n"
+        "    return value\n"
+        "observed = observe()\n"
+        "print(value, observed)\n");
+    auto unoptimized = module;
     const std::size_t calls = count_instructions<rolang::ir::Call>(module);
     require(calls == 2, "test IR should have user and print calls");
     optimize(module);
     require(count_instructions<rolang::ir::Call>(module) == calls,
             "optimizer must not fold or remove function calls");
-    require(execute(module) == std::vector<std::string>{"42"},
-            "folding inside a function should not change its call result");
+
+    bool load_after_call_remains = false;
+    for (const auto& function : module.functions) {
+        if (!function.module_entry) continue;
+        for (const auto& block : function.blocks) {
+            bool saw_call = false;
+            for (const auto& instruction : block.instructions) {
+                if (std::holds_alternative<rolang::ir::Call>(instruction.data))
+                    saw_call = true;
+                if (saw_call) {
+                    if (const auto* load =
+                            std::get_if<rolang::ir::LoadVariable>(&instruction.data))
+                        load_after_call_remains |= load->name == "value";
+                }
+            }
+        }
+    }
+    require(load_after_call_remains,
+            "a call must invalidate known variable constants for later loads");
+    require_same_output(unoptimized, module);
+    require(execute(module) == std::vector<std::string>{"10 10"},
+            "calls must preserve subsequent global reads");
 }
 
 void test_propagation_does_not_cross_function_boundaries() {
@@ -195,16 +251,18 @@ void test_propagation_does_not_cross_function_boundaries() {
 void test_runtime_errors_are_not_folded_away() {
     for (const auto& item : std::vector<std::pair<std::string, std::string>>{
              {"print(9223372036854775807 + 1)\n", "integer overflow"},
+             {"print(-(-9223372036854775808))\n", "integer overflow"},
              {"print(1 / 0)\n", "division by zero"},
              {"print(1 % 0)\n", "modulo by zero"},
              {"print(1e308 * 1e308)\n", "arithmetic result is not finite"}}) {
-        auto module = lower_source(item.first);
-        const auto report = optimize(module);
-        (void)report;
-        require(count_instructions<rolang::ir::BinaryOperation>(module) == 1,
+        auto unoptimized = lower_source(item.first);
+        auto module = unoptimized;
+        optimize(module);
+        require(count_instructions<rolang::ir::BinaryOperation>(module) +
+                count_instructions<rolang::ir::UnaryOperation>(module) == 1,
                 "failing constant operation must remain executable");
         require_verified(module);
-        require_runtime_error(module, item.second);
+        require_runtime_error(unoptimized, module, item.second);
     }
 }
 
@@ -241,9 +299,10 @@ void test_verified_pass_manager_rejects_invalid_optimized_ir() {
 int main() {
     try {
         test_integer_float_boolean_and_nested_folding();
+        test_unary_string_and_nested_folding();
         test_constant_propagation_and_reassignment();
         test_branches_loops_and_phi_are_conservative();
-        test_calls_are_not_folded();
+        test_calls_invalidate_variable_constants();
         test_propagation_does_not_cross_function_boundaries();
         test_runtime_errors_are_not_folded_away();
         test_verified_pass_manager_rejects_invalid_optimized_ir();
