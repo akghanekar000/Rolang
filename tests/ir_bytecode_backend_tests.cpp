@@ -521,13 +521,31 @@ void test_shared_ir_preparation_pipeline() {
     entry.name = "<module>";
     entry.module_entry = true;
     entry.blocks = {{0, {}, std::nullopt}};
+    rolang::ir::Function empty_function;
+    empty_function.id = 1;
+    empty_function.name = "empty";
     invalid.functions.push_back(std::move(entry));
-    const auto rejected =
-        rolang::ir::prepare_module(std::move(invalid));
-    require(!rejected.success() && rejected.diagnostics.size() == 1 &&
-                rejected.diagnostics.front().find("missing its terminator") !=
+    invalid.functions.push_back(std::move(empty_function));
+
+    const auto expected_diagnostics = rolang::ir::verify(invalid);
+    const auto rejected = rolang::ir::prepare_module(invalid);
+    require(!rejected.success() &&
+                rejected.diagnostics.size() == expected_diagnostics.size() &&
+                rejected.diagnostics.size() > 1,
+            "shared module preparation should preserve all verifier diagnostics");
+    for (std::size_t index = 0; index < expected_diagnostics.size(); ++index)
+        require(rejected.diagnostics[index] ==
+                    rolang::ir::format_diagnostic(expected_diagnostics[index]),
+                "shared module preparation should keep verifier diagnostic order");
+
+    const auto rejected_before_opt =
+        rolang::ir::prepare_module(invalid, true);
+    require(!rejected_before_opt.success() &&
+                rejected_before_opt.diagnostics.size() == 1 &&
+                rejected_before_opt.diagnostics.front().find(
+                    "IR verification failed before optimization") !=
                     std::string::npos,
-            "shared module preparation should return verifier diagnostics for invalid IR");
+            "optimized preparation must reject invalid input before running passes");
 
     const auto invalid_source = rolang::ir::prepare_source(
         "print(missing)\n", "pipeline.rol");

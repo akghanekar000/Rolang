@@ -355,11 +355,13 @@ while value > 0:
         self.assertNotIn("IR runtime error", generated.stderr)
 
     def test_ir_command_prints_verified_ir_and_opt_flag_remains_scoped(self):
-        source = "print(1 + 2)\n"
+        source = 'print("ir-must-not-execute")\n'
         result = self.run_source(source, "ir")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("module "))
         self.assertIn("function @<module>#0()", result.stdout)
+        self.assertIn('"ir-must-not-execute"', result.stdout)
+        self.assertNotIn("\nir-must-not-execute\n", result.stdout)
         self.assertEqual(self.run_source(source, "run", "--opt").returncode, 2)
         self.assertEqual(self.run_source(source, "compile", "--opt").returncode, 2)
 

@@ -51,8 +51,13 @@ PreparationResult prepare_module(Module module, bool optimize) {
         }
     } else {
         const auto diagnostics = verify(module);
-        if (!diagnostics.empty())
-            return reject(format_diagnostic(diagnostics.front()));
+        if (!diagnostics.empty()) {
+            PreparationResult result;
+            result.diagnostics.reserve(diagnostics.size());
+            for (const VerificationDiagnostic& diagnostic : diagnostics)
+                result.diagnostics.push_back(format_diagnostic(diagnostic));
+            return result;
+        }
     }
 
     PreparationResult result;
