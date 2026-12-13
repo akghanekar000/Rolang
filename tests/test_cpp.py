@@ -227,6 +227,26 @@ print(value)
         self.assertNotIn("binary '+'", optimized.stdout)
         self.assertNotIn("binary '*'", optimized.stdout)
 
+    def test_ir_and_run_ir_opt_simplify_constant_control_flow(self):
+        source = """\
+if True:
+    print("kept")
+else:
+    print("removed")
+"""
+        optimized_ir = self.run_source(source, "ir", "--opt")
+        unoptimized = self.run_source(source, "run-ir")
+        optimized_run = self.run_source(source, "run-ir", "--opt")
+
+        self.assertEqual(optimized_ir.returncode, 0, optimized_ir.stderr)
+        self.assertNotIn("br.truthy", optimized_ir.stdout)
+        self.assertNotIn('"removed"', optimized_ir.stdout)
+        self.assertIn('"kept"', optimized_ir.stdout)
+        self.assertEqual(unoptimized.returncode, 0, unoptimized.stderr)
+        self.assertEqual(optimized_run.returncode, 0, optimized_run.stderr)
+        self.assertEqual(optimized_run.stdout, unoptimized.stdout)
+        self.assertEqual(optimized_run.stdout.splitlines(), ["kept"])
+
     def test_run_ir_executes_the_hello_program_and_matches_vm_output(self):
         bytecode = subprocess.run(
             [str(COMPILER), "run", "examples/hello.rol"],

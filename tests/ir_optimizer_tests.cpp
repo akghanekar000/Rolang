@@ -45,6 +45,22 @@ std::size_t count_instructions(const rolang::ir::Module& module) {
     return count;
 }
 
+template <typename T>
+std::size_t count_terminators(const rolang::ir::Module& module) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions)
+        for (const auto& block : function.blocks)
+            if (block.terminator)
+                count += std::holds_alternative<T>(block.terminator->data) ? 1U : 0U;
+    return count;
+}
+
+std::size_t count_blocks(const rolang::ir::Module& module) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions) count += function.blocks.size();
+    return count;
+}
+
 std::vector<std::string> execute(rolang::ir::Module& module) {
     require_verified(module);
     rolang::ir::Interpreter interpreter({1'000'000, 128, false});
@@ -135,7 +151,7 @@ void test_constant_propagation_and_reassignment() {
             "unoptimized test IR should contain variable loads");
     const auto report = optimize(module);
     require(report.changed(), "constant propagation should report changes");
-    require(report.passes.size() == 2 &&
+    require(report.passes.size() == 3 &&
                 report.passes[1].name == "constant-propagation" &&
                 report.passes[1].changed,
             "optimization report should identify constant propagation");
@@ -189,6 +205,129 @@ void test_branches_loops_and_phi_are_conservative() {
     require_same_output(unoptimized, module);
     require(execute(module) == std::vector<std::string>{"2 2 False"},
             "optimized branches, loops, and phi execution should preserve results");
+}
+
+void test_constant_true_and_false_branches() {
+    for (const auto& item : std::vector<std::pair<std::string, std::string>>{
+             {"if True:\n    print(\"true\")\nelse:\n    print(\"false\")\n",
+              "true"},
+             {"if False:\n    print(\"true\")\nelse:\n    print(\"false\")\n",
+              "false"}}) {
+        auto unoptimized = lower_source(item.first);
+        auto module = unoptimized;
+        const auto report = optimize(module);
+        require(report.passes.size() == 3 &&
+                    report.passes[2].name == "control-flow-simplification" &&
+                    report.passes[2].changed && report.passes[2].rewrites > 0,
+                "optimization report should describe control-flow simplification");
+        require(count_terminators<rolang::ir::BranchTruthy>(module) == 0,
+                "constant Boolean conditions should become unconditional branches");
+        require_same_output(unoptimized, module);
+        require(execute(module) == std::vector<std::string>{item.second},
+                "constant branch should preserve the selected path");
+        require_verified(module);
+    }
+}
+
+void test_unreachable_blocks_and_phi_inputs_are_removed() {
+    auto module = lower_source(
+        "result = False and True\n"
+        "print(result)\n");
+    const std::size_t blocks_before = count_blocks(module);
+    require(count_instructions<rolang::ir::Phi>(module) == 1,
+            "short-circuit expression should contain a phi");
+    auto unoptimized = module;
+    optimize(module);
+
+    require(count_blocks(module) < blocks_before,
+            "blocks made unreachable by a constant branch should be removed");
+    require(count_terminators<rolang::ir::BranchTruthy>(module) == 0,
+            "the constant short-circuit branch should be unconditional");
+    bool found_single_input_phi = false;
+    for (const auto& function : module.functions) {
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (const auto* phi = std::get_if<rolang::ir::Phi>(&instruction.data)) {
+                    found_single_input_phi = phi->incoming.size() == 1;
+                    require(phi->incoming.front().first < function.blocks.size(),
+                            "phi predecessor IDs should be remapped with retained blocks");
+                }
+            }
+        }
+    }
+    require(found_single_input_phi,
+            "phi inputs from removed CFG edges should be discarded");
+    require_verified(module);
+    require_same_output(unoptimized, module);
+    require(execute(module) == std::vector<std::string>{"False"},
+            "phi execution should use the surviving predecessor value");
+}
+
+void test_multiple_simplifications_preserve_return_and_side_effects() {
+    auto module = lower_source(
+        "def record(value):\n"
+        "    print(value)\n"
+        "    return value\n"
+        "def choose():\n"
+        "    if True:\n"
+        "        if False:\n"
+        "            record(\"wrong\")\n"
+        "        else:\n"
+        "            return record(\"kept\")\n"
+        "    return record(\"fallback\")\n"
+        "if True:\n"
+        "    result = choose()\n"
+        "else:\n"
+        "    result = record(\"unreachable\")\n"
+        "print(result)\n");
+    auto unoptimized = module;
+    const std::size_t calls_before = count_instructions<rolang::ir::Call>(module);
+    const auto report = optimize(module);
+    require(report.passes[2].rewrites >= 3,
+            "nested and consecutive constant branches should all be simplified");
+    require(count_terminators<rolang::ir::BranchTruthy>(module) == 0,
+            "all reachable constant conditional branches should be simplified");
+    require(count_instructions<rolang::ir::Call>(module) < calls_before,
+            "calls in unreachable blocks may be removed with those blocks");
+    require(count_instructions<rolang::ir::Call>(module) >= 3,
+            "calls on reachable paths must remain intact");
+    require_same_output(unoptimized, module);
+    require(execute(module) == std::vector<std::string>{"kept", "kept"},
+            "reachable call side effects and function return behavior should be preserved");
+    require_verified(module);
+}
+
+void test_trapping_branch_conditions_remain_executable() {
+    auto unoptimized = lower_source(
+        "if 1 / 0:\n"
+        "    print(\"unreachable\")\n"
+        "print(\"after\")\n");
+    auto module = unoptimized;
+    optimize(module);
+    require(count_instructions<rolang::ir::BinaryOperation>(module) == 1,
+            "potentially trapping arithmetic must not be deleted");
+    require(count_terminators<rolang::ir::BranchTruthy>(module) == 1,
+            "a trapping non-Boolean condition must not be assumed constant");
+    require_runtime_error(unoptimized, module, "division by zero");
+    require_verified(module);
+}
+
+void test_optimized_execution_matches_unoptimized_control_flow() {
+    auto unoptimized = lower_source(
+        "def emit(value):\n"
+        "    print(value)\n"
+        "    return value\n"
+        "flag = True\n"
+        "result = (flag and emit(\"left\")) or emit(\"right\")\n"
+        "if False:\n"
+        "    emit(\"dead\")\n"
+        "else:\n"
+        "    print(result)\n");
+    auto optimized = unoptimized;
+    optimize(optimized);
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"left", "True"},
+            "optimized IR should preserve output and selected side effects");
 }
 
 void test_calls_invalidate_variable_constants() {
@@ -302,6 +441,11 @@ int main() {
         test_unary_string_and_nested_folding();
         test_constant_propagation_and_reassignment();
         test_branches_loops_and_phi_are_conservative();
+        test_constant_true_and_false_branches();
+        test_unreachable_blocks_and_phi_inputs_are_removed();
+        test_multiple_simplifications_preserve_return_and_side_effects();
+        test_trapping_branch_conditions_remain_executable();
+        test_optimized_execution_matches_unoptimized_control_flow();
         test_calls_invalidate_variable_constants();
         test_propagation_does_not_cross_function_boundaries();
         test_runtime_errors_are_not_folded_away();

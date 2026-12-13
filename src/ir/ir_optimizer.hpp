@@ -46,6 +46,11 @@ public:
     PassResult run(Module& module) override;
 };
 
+class ControlFlowSimplificationPass final : public OptimizationPass {
+public:
+    PassResult run(Module& module) override;
+};
+
 PassManager make_optimization_pipeline();
 
 } // namespace rolang::ir

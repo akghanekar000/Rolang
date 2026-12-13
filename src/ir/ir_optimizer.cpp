@@ -3,10 +3,13 @@
 #include "backend.hpp"
 #include "ir/ir_verifier.hpp"
 
+#include <algorithm>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace rolang::ir {
@@ -165,6 +168,134 @@ bool propagate_function(Function& function, std::size_t& rewrites) {
     return changed;
 }
 
+bool simplify_control_flow(Function& function, std::size_t& rewrites) {
+    std::unordered_map<TemporaryId, bool> boolean_constants;
+    for (const BasicBlock& block : function.blocks) {
+        for (const Instruction& instruction : block.instructions) {
+            if (const auto* constant = std::get_if<Constant>(&instruction.data)) {
+                if (const auto* value = std::get_if<bool>(&constant->value))
+                    boolean_constants[constant->result.id] = *value;
+            }
+        }
+    }
+
+    bool changed = false;
+    for (BasicBlock& block : function.blocks) {
+        if (!block.terminator) continue;
+        const auto* branch = std::get_if<BranchTruthy>(&block.terminator->data);
+        if (!branch) continue;
+        const auto condition = boolean_constants.find(branch->condition.id);
+        if (condition == boolean_constants.end()) continue;
+
+        const BlockId target = condition->second ? branch->if_true : branch->if_false;
+        block.terminator->data = Branch{target};
+        ++rewrites;
+        changed = true;
+    }
+
+    std::unordered_map<BlockId, std::size_t> block_indices;
+    for (std::size_t index = 0; index < function.blocks.size(); ++index)
+        block_indices.emplace(function.blocks[index].id, index);
+    if (block_indices.count(0) == 0) return changed;
+
+    std::unordered_set<BlockId> reachable;
+    std::vector<BlockId> pending{0};
+    while (!pending.empty()) {
+        const BlockId current = pending.back();
+        pending.pop_back();
+        if (!reachable.insert(current).second) continue;
+        const auto found = block_indices.find(current);
+        if (found == block_indices.end()) continue;
+        const auto& terminator = function.blocks[found->second].terminator;
+        if (!terminator) continue;
+        std::visit([&](const auto& data) {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr (std::is_same_v<T, Branch>) {
+                pending.push_back(data.target);
+            } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                pending.push_back(data.if_true);
+                pending.push_back(data.if_false);
+            }
+        }, terminator->data);
+    }
+
+    std::unordered_map<BlockId, std::set<BlockId>> predecessors;
+    for (BlockId block : reachable) predecessors.emplace(block, std::set<BlockId>{});
+    for (BlockId source : reachable) {
+        const auto found = block_indices.find(source);
+        if (found == block_indices.end()) continue;
+        const auto& terminator = function.blocks[found->second].terminator;
+        if (!terminator) continue;
+        const auto add_predecessor = [&](BlockId target) {
+            const auto target_predecessors = predecessors.find(target);
+            if (target_predecessors != predecessors.end())
+                target_predecessors->second.insert(source);
+        };
+        std::visit([&](const auto& data) {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr (std::is_same_v<T, Branch>) {
+                add_predecessor(data.target);
+            } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                add_predecessor(data.if_true);
+                add_predecessor(data.if_false);
+            }
+        }, terminator->data);
+    }
+
+    std::unordered_map<BlockId, BlockId> remapped_ids;
+    BlockId next_id = 0;
+    for (const BasicBlock& block : function.blocks) {
+        if (reachable.count(block.id) != 0)
+            remapped_ids.emplace(block.id, next_id++);
+    }
+
+    std::vector<BasicBlock> retained;
+    retained.reserve(reachable.size());
+    for (BasicBlock& block : function.blocks) {
+        if (reachable.count(block.id) == 0) {
+            ++rewrites;
+            changed = true;
+            continue;
+        }
+
+        for (Instruction& instruction : block.instructions) {
+            if (auto* phi = std::get_if<Phi>(&instruction.data)) {
+                const auto block_predecessors = predecessors.find(block.id);
+                const std::size_t incoming_before = phi->incoming.size();
+                phi->incoming.erase(
+                    std::remove_if(phi->incoming.begin(), phi->incoming.end(),
+                                   [&](const auto& incoming) {
+                                       return block_predecessors == predecessors.end() ||
+                                              block_predecessors->second.count(
+                                                  incoming.first) == 0;
+                                   }),
+                    phi->incoming.end());
+                const std::size_t removed = incoming_before - phi->incoming.size();
+                rewrites += removed;
+                changed |= removed != 0;
+                for (auto& incoming : phi->incoming)
+                    incoming.first = remapped_ids.at(incoming.first);
+            }
+        }
+
+        if (block.terminator) {
+            std::visit([&](auto& data) {
+                using T = std::decay_t<decltype(data)>;
+                if constexpr (std::is_same_v<T, Branch>) {
+                    data.target = remapped_ids.at(data.target);
+                } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                    data.if_true = remapped_ids.at(data.if_true);
+                    data.if_false = remapped_ids.at(data.if_false);
+                }
+            }, block.terminator->data);
+        }
+        block.id = remapped_ids.at(block.id);
+        retained.push_back(std::move(block));
+    }
+    function.blocks = std::move(retained);
+    return changed;
+}
+
 } // namespace
 
 bool OptimizationReport::changed() const noexcept {
@@ -232,10 +363,18 @@ PassResult ConstantPropagationPass::run(Module& module) {
     return result;
 }
 
+PassResult ControlFlowSimplificationPass::run(Module& module) {
+    PassResult result{"control-flow-simplification"};
+    for (Function& function : module.functions)
+        result.changed |= simplify_control_flow(function, result.rewrites);
+    return result;
+}
+
 PassManager make_optimization_pipeline() {
     PassManager manager;
     manager.add(std::make_unique<ConstantFoldingPass>());
     manager.add(std::make_unique<ConstantPropagationPass>());
+    manager.add(std::make_unique<ControlFlowSimplificationPass>());
     return manager;
 }
 
