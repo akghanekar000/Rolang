@@ -212,7 +212,7 @@ void test_constant_propagation_and_reassignment() {
             "unoptimized test IR should contain variable loads");
     const auto report = optimize(module);
     require(report.changed(), "constant propagation should report changes");
-    require(report.passes.size() == 5 &&
+    require(report.passes.size() == 6 &&
                 report.passes[1].name == "constant-propagation" &&
                 report.passes[1].changed,
             "optimization report should identify constant propagation");
@@ -240,10 +240,12 @@ void test_branches_loops_and_phi_are_conservative() {
     auto unoptimized = module;
     const std::size_t phi_before = count_instructions<rolang::ir::Phi>(module);
     require(phi_before == 1, "test program should lower short-circuit logic to a phi");
-    optimize(module);
+    const auto report = optimize(module);
     require_verified(module);
-    require(count_instructions<rolang::ir::Phi>(module) == phi_before,
-            "optimizer must preserve phi nodes without proving their incoming values");
+    require(count_instructions<rolang::ir::Phi>(module) == 0 &&
+                report.passes[4].changed &&
+                report.passes[4].name == "trivial-phi-elimination",
+            "a Phi made trivial by proven control flow should be eliminated");
 
     bool merge_load_remains = false;
     bool loop_load_remains = false;
@@ -277,7 +279,7 @@ void test_constant_true_and_false_branches() {
         auto unoptimized = lower_source(item.first);
         auto module = unoptimized;
         const auto report = optimize(module);
-        require(report.passes.size() == 5 &&
+        require(report.passes.size() == 6 &&
                     report.passes[2].name == "control-flow-simplification" &&
                     report.passes[2].changed && report.passes[2].rewrites > 0,
                 "optimization report should describe control-flow simplification");
@@ -304,20 +306,8 @@ void test_unreachable_blocks_and_phi_inputs_are_removed() {
             "blocks made unreachable by a constant branch should be removed");
     require(count_terminators<rolang::ir::BranchTruthy>(module) == 0,
             "the constant short-circuit branch should be unconditional");
-    bool found_single_input_phi = false;
-    for (const auto& function : module.functions) {
-        for (const auto& block : function.blocks) {
-            for (const auto& instruction : block.instructions) {
-                if (const auto* phi = std::get_if<rolang::ir::Phi>(&instruction.data)) {
-                    found_single_input_phi = phi->incoming.size() == 1;
-                    require(phi->incoming.front().first < function.blocks.size(),
-                            "phi predecessor IDs should be remapped with retained blocks");
-                }
-            }
-        }
-    }
-    require(found_single_input_phi,
-            "phi inputs from removed CFG edges should be discarded");
+    require(count_instructions<rolang::ir::Phi>(module) == 0,
+            "the phi with one surviving incoming value should be eliminated");
     require_verified(module);
     require_same_output(unoptimized, module);
     require(execute(module) == std::vector<std::string>{"False"},
@@ -729,10 +719,382 @@ void test_dead_phi_removal_reaches_a_fixed_point() {
 
     auto pipeline = rolang::ir::make_optimization_pipeline();
     const auto report = pipeline.run_verified(pipeline_module);
-    require(report.passes.size() == 5 &&
-                report.passes[4].name == "dead-code-elimination" &&
-                report.passes[4].changed && report.passes[4].rewrites == 2,
-            "PassManager should report and accumulate exact DCE rewrites across iterations");
+    require(report.passes.size() == 6 &&
+                report.passes[4].name == "trivial-phi-elimination" &&
+                report.passes[4].rewrites == 1 &&
+                report.passes[5].name == "dead-code-elimination" &&
+                report.passes[5].changed && report.passes[5].rewrites == 1,
+            "PassManager should report the Phi and newly dead constant rewrites accurately");
+}
+
+void test_trivial_phi_replacement_covers_uses_and_preserves_execution() {
+    auto module = empty_module();
+    rolang::ir::Function helper;
+    helper.id = 1;
+    helper.name = "identity";
+    helper.parameters = {"argument"};
+    helper.blocks.push_back(
+        {0,
+         {{rolang::ir::LoadVariable{{0, rolang::ir::ValueType::Dynamic}, "argument"},
+           {1, 1}}},
+         rolang::ir::Terminator{
+             rolang::ir::Return{
+                 rolang::ir::Value{0, rolang::ir::ValueType::Dynamic}},
+             {1, 10}}});
+    module.functions.push_back(std::move(helper));
+
+    const auto value = [](rolang::ir::TemporaryId id, rolang::ir::ValueType type) {
+        return rolang::ir::Value{id, type};
+    };
+    auto& blocks = module.functions.front().blocks;
+    blocks.front().instructions = {
+        {rolang::ir::Constant{value(0, rolang::ir::ValueType::Int64),
+                              std::int64_t{42}},
+         {1, 1}},
+        {rolang::ir::Constant{value(1, rolang::ir::ValueType::Boolean), true},
+         {1, 5}},
+        {rolang::ir::MakeFunction{value(2, rolang::ir::ValueType::Function), 1},
+         {1, 10}},
+        {rolang::ir::Constant{value(3, rolang::ir::ValueType::Int64),
+                              std::int64_t{99}},
+         {1, 20}}};
+    blocks.front().terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{value(1, rolang::ir::ValueType::Boolean), 1, 2},
+        {1, 30}};
+
+    rolang::ir::BasicBlock first_predecessor;
+    first_predecessor.id = 1;
+    first_predecessor.terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{3}, {2, 1}};
+    blocks.push_back(std::move(first_predecessor));
+    rolang::ir::BasicBlock second_predecessor;
+    second_predecessor.id = 2;
+    second_predecessor.terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{3}, {3, 1}};
+    blocks.push_back(std::move(second_predecessor));
+
+    rolang::ir::BasicBlock merge;
+    merge.id = 3;
+    merge.instructions = {
+        {rolang::ir::Phi{value(5, rolang::ir::ValueType::Int64),
+                         {{1, value(0, rolang::ir::ValueType::Int64)},
+                          {2, value(0, rolang::ir::ValueType::Int64)}}},
+         {10, 2}},
+        {rolang::ir::Phi{value(6, rolang::ir::ValueType::Function),
+                         {{1, value(2, rolang::ir::ValueType::Function)},
+                          {2, value(2, rolang::ir::ValueType::Function)}}},
+         {10, 5}},
+        {rolang::ir::StoreVariable{"stored", value(5, rolang::ir::ValueType::Int64)},
+         {11, 1}},
+        {rolang::ir::UnaryOperation{value(7, rolang::ir::ValueType::Int64), "-",
+                                    value(5, rolang::ir::ValueType::Int64)},
+         {12, 1}},
+        {rolang::ir::BinaryOperation{value(8, rolang::ir::ValueType::Int64), "+",
+                                     value(5, rolang::ir::ValueType::Int64),
+                                     value(0, rolang::ir::ValueType::Int64)},
+         {13, 1}},
+        {rolang::ir::Truthiness{value(9, rolang::ir::ValueType::Boolean),
+                                value(5, rolang::ir::ValueType::Int64)},
+         {14, 1}},
+        {rolang::ir::Call{value(10, rolang::ir::ValueType::Int64),
+                          value(6, rolang::ir::ValueType::Function),
+                          {value(5, rolang::ir::ValueType::Int64)}},
+         {15, 1}},
+        {rolang::ir::LoadVariable{value(11, rolang::ir::ValueType::Function), "print"},
+         {16, 1}},
+        {rolang::ir::Call{value(12, rolang::ir::ValueType::Null),
+                          value(11, rolang::ir::ValueType::Function),
+                          {value(5, rolang::ir::ValueType::Int64)}},
+         {17, 1}}};
+    merge.terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{value(5, rolang::ir::ValueType::Int64), 4, 5},
+        {18, 1}};
+    blocks.push_back(std::move(merge));
+
+    rolang::ir::BasicBlock return_block;
+    return_block.id = 4;
+    return_block.instructions.push_back(
+        {rolang::ir::Phi{value(13, rolang::ir::ValueType::Int64),
+                         {{3, value(5, rolang::ir::ValueType::Int64)},
+                          {5, value(3, rolang::ir::ValueType::Int64)}}},
+         {20, 1}});
+    return_block.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{value(5, rolang::ir::ValueType::Int64)}, {21, 1}};
+    blocks.push_back(std::move(return_block));
+
+    rolang::ir::BasicBlock alternate;
+    alternate.id = 5;
+    alternate.terminator = rolang::ir::Terminator{rolang::ir::Branch{4}, {22, 1}};
+    blocks.push_back(std::move(alternate));
+
+    auto unoptimized = module;
+    require_verified(module);
+    rolang::ir::TrivialPhiEliminationPass pass;
+    const auto result = pass.run(module);
+    require(result.name == "trivial-phi-elimination" && result.changed &&
+                result.rewrites == 2,
+            "identical incoming SSA values should eliminate both trivial phis");
+    require(!has_result_id(module, 5) && !has_result_id(module, 6) &&
+                has_result_id(module, 0) && has_result_id(module, 13),
+            "Phi elimination must preserve unrelated SSA definitions and IDs");
+
+    const auto& rewritten = module.functions.front();
+    const auto& rewritten_merge = rewritten.blocks[3];
+    require(rewritten_merge.instructions.size() == 7 &&
+                std::holds_alternative<rolang::ir::StoreVariable>(
+                    rewritten_merge.instructions[0].data) &&
+                std::holds_alternative<rolang::ir::UnaryOperation>(
+                    rewritten_merge.instructions[1].data) &&
+                std::holds_alternative<rolang::ir::BinaryOperation>(
+                    rewritten_merge.instructions[2].data),
+            "Phi elimination must preserve the order of retained instructions");
+    require(std::get<rolang::ir::StoreVariable>(
+                rewritten_merge.instructions[0].data).source.id == 0 &&
+                std::get<rolang::ir::UnaryOperation>(
+                    rewritten_merge.instructions[1].data).operand.id == 0,
+            "Phi results should be replaced in StoreVariable and unary operands");
+    const auto& binary = std::get<rolang::ir::BinaryOperation>(
+        rewritten_merge.instructions[2].data);
+    require(binary.left.id == 0 && binary.right.id == 0 &&
+                std::get<rolang::ir::Truthiness>(
+                    rewritten_merge.instructions[3].data).operand.id == 0,
+            "Phi results should be replaced in both binary operands and Truthiness");
+    const auto& call = std::get<rolang::ir::Call>(
+        rewritten_merge.instructions[4].data);
+    require(call.callee.id == 2 && call.arguments.size() == 1 &&
+                call.arguments.front().id == 0,
+            "Phi results should be replaced in Call callee and argument operands");
+    require(rewritten_merge.instructions[0].source.line == 11 &&
+                rewritten_merge.instructions[0].source.column == 1 &&
+                rewritten_merge.terminator->source.line == 18 &&
+                rewritten_merge.terminator->source.column == 1,
+            "Phi elimination must preserve retained instruction and terminator locations");
+    const auto& remaining_phi = std::get<rolang::ir::Phi>(
+        rewritten.blocks[4].instructions.front().data);
+    require(remaining_phi.incoming[0].second.id == 0 &&
+                remaining_phi.incoming[1].second.id == 3 &&
+                rewritten.blocks[4].terminator.has_value() &&
+                std::get<rolang::ir::Return>(
+                    rewritten.blocks[4].terminator->data).value->id == 0 &&
+                std::get<rolang::ir::BranchTruthy>(
+                    rewritten_merge.terminator->data).condition.id == 0,
+            "Phi results should be replaced in Phi inputs, Return, and BranchTruthy");
+    require_verified(module);
+    require_same_output(unoptimized, module);
+    require(execute(module) == std::vector<std::string>{"42"},
+            "eliminating trivial phis must preserve call side effects and output");
+}
+
+void test_self_referential_loop_phi_requires_external_value() {
+    auto unoptimized = empty_module();
+    auto& blocks = unoptimized.functions.front().blocks;
+    blocks.front().instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{7}},
+         {1, 1}},
+        {rolang::ir::Constant{{1, rolang::ir::ValueType::Boolean}, false}, {1, 5}}};
+    blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{1}, {1, 10}};
+    rolang::ir::BasicBlock header;
+    header.id = 1;
+    header.instructions.push_back(
+        {rolang::ir::Phi{{2, rolang::ir::ValueType::Int64},
+                         {{0, {0, rolang::ir::ValueType::Int64}},
+                          {2, {2, rolang::ir::ValueType::Int64}}}},
+         {2, 1}});
+    header.terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{{1, rolang::ir::ValueType::Boolean}, 2, 3}, {2, 5}};
+    blocks.push_back(std::move(header));
+    rolang::ir::BasicBlock body;
+    body.id = 2;
+    body.terminator = rolang::ir::Terminator{rolang::ir::Branch{1}, {3, 1}};
+    blocks.push_back(std::move(body));
+    rolang::ir::BasicBlock exit;
+    exit.id = 3;
+    exit.instructions = {
+        {rolang::ir::LoadVariable{{3, rolang::ir::ValueType::Function}, "print"}, {4, 1}},
+        {rolang::ir::Call{{4, rolang::ir::ValueType::Null},
+                          {3, rolang::ir::ValueType::Function},
+                          {{2, rolang::ir::ValueType::Int64}}},
+         {4, 5}}};
+    exit.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{rolang::ir::Value{2, rolang::ir::ValueType::Int64}},
+        {4, 10}};
+    blocks.push_back(std::move(exit));
+
+    auto optimized = unoptimized;
+    require_verified(optimized);
+    rolang::ir::TrivialPhiEliminationPass pass;
+    const auto result = pass.run(optimized);
+    require(result.changed && result.rewrites == 1 &&
+                count_instructions<rolang::ir::Phi>(optimized) == 0,
+            "a self-referential loop phi with one external value should be eliminated");
+    require_verified(optimized);
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"7"},
+            "self-referential phi elimination should preserve loop output");
+}
+
+void test_multiple_dependent_trivial_phis_are_eliminated() {
+    auto unoptimized = empty_module();
+    const auto value = [](rolang::ir::TemporaryId id, rolang::ir::ValueType type) {
+        return rolang::ir::Value{id, type};
+    };
+    auto& blocks = unoptimized.functions.front().blocks;
+    blocks.front().instructions = {
+        {rolang::ir::Constant{value(0, rolang::ir::ValueType::Int64),
+                              std::int64_t{5}},
+         {1, 1}},
+        {rolang::ir::Constant{value(1, rolang::ir::ValueType::Boolean), true},
+         {1, 5}}};
+    blocks.front().terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{value(1, rolang::ir::ValueType::Boolean), 1, 2},
+        {1, 10}};
+    rolang::ir::BasicBlock first;
+    first.id = 1;
+    first.terminator = rolang::ir::Terminator{rolang::ir::Branch{3}, {2, 1}};
+    blocks.push_back(std::move(first));
+    rolang::ir::BasicBlock second;
+    second.id = 2;
+    second.terminator = rolang::ir::Terminator{rolang::ir::Branch{3}, {3, 1}};
+    blocks.push_back(std::move(second));
+    rolang::ir::BasicBlock first_merge;
+    first_merge.id = 3;
+    first_merge.instructions.push_back(
+        {rolang::ir::Phi{value(2, rolang::ir::ValueType::Int64),
+                         {{1, value(0, rolang::ir::ValueType::Int64)},
+                          {2, value(0, rolang::ir::ValueType::Int64)}}},
+         {4, 1}});
+    first_merge.terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{4}, {4, 5}};
+    blocks.push_back(std::move(first_merge));
+    rolang::ir::BasicBlock second_merge;
+    second_merge.id = 4;
+    second_merge.instructions = {
+        {rolang::ir::Phi{value(3, rolang::ir::ValueType::Int64),
+                         {{3, value(2, rolang::ir::ValueType::Int64)}}},
+         {5, 1}},
+        {rolang::ir::LoadVariable{value(4, rolang::ir::ValueType::Function), "print"},
+         {5, 5}},
+        {rolang::ir::Call{value(5, rolang::ir::ValueType::Null),
+                          value(4, rolang::ir::ValueType::Function),
+                          {value(3, rolang::ir::ValueType::Int64)}},
+         {5, 10}}};
+    second_merge.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{value(3, rolang::ir::ValueType::Int64)}, {5, 20}};
+    blocks.push_back(std::move(second_merge));
+
+    auto optimized = unoptimized;
+    require_verified(optimized);
+    rolang::ir::TrivialPhiEliminationPass pass;
+    const auto result = pass.run(optimized);
+    require(result.changed && result.rewrites == 2 &&
+                count_instructions<rolang::ir::Phi>(optimized) == 0,
+            "dependent trivial phis should be eliminated until no opportunities remain");
+    require_verified(optimized);
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"5"},
+            "dependent phi replacement should preserve output");
+}
+
+void test_nontrivial_phis_and_unresolved_cycles_remain() {
+    auto differing = empty_module();
+    auto& blocks = differing.functions.front().blocks;
+    blocks.front().instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{10}},
+         {1, 1}},
+        {rolang::ir::Constant{{1, rolang::ir::ValueType::Int64}, std::int64_t{10}},
+         {1, 5}},
+        {rolang::ir::Constant{{2, rolang::ir::ValueType::Boolean}, true}, {1, 10}}};
+    blocks.front().terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{{2, rolang::ir::ValueType::Boolean}, 1, 2}, {1, 15}};
+    rolang::ir::BasicBlock first;
+    first.id = 1;
+    first.terminator = rolang::ir::Terminator{rolang::ir::Branch{3}, {2, 1}};
+    blocks.push_back(std::move(first));
+    rolang::ir::BasicBlock second;
+    second.id = 2;
+    second.terminator = rolang::ir::Terminator{rolang::ir::Branch{3}, {3, 1}};
+    blocks.push_back(std::move(second));
+    rolang::ir::BasicBlock merge;
+    merge.id = 3;
+    merge.instructions.push_back(
+        {rolang::ir::Phi{{3, rolang::ir::ValueType::Int64},
+                         {{1, {0, rolang::ir::ValueType::Int64}},
+                          {2, {1, rolang::ir::ValueType::Int64}}}},
+         {4, 1}});
+    merge.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{rolang::ir::Value{3, rolang::ir::ValueType::Int64}},
+        {4, 5}};
+    blocks.push_back(std::move(merge));
+
+    require_verified(differing);
+    rolang::ir::TrivialPhiEliminationPass pass;
+    const auto different_result = pass.run(differing);
+    require(!different_result.changed && different_result.rewrites == 0 &&
+                count_instructions<rolang::ir::Phi>(differing) == 1,
+            "different incoming SSA values must not be treated as equivalent constants");
+
+    auto incompatible = empty_module();
+    incompatible.functions.front().blocks.front().instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{1}},
+         {1, 1}},
+        {rolang::ir::Phi{{1, rolang::ir::ValueType::Int64},
+                         {{0, {0, rolang::ir::ValueType::Float64}}}},
+         {1, 5}}};
+    incompatible.functions.front().blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{0}, {1, 10}};
+    const auto incompatible_result = pass.run(incompatible);
+    require(!incompatible_result.changed && incompatible_result.rewrites == 0 &&
+                count_instructions<rolang::ir::Phi>(incompatible) == 1,
+            "incompatible Phi input types must not be simplified");
+
+    auto no_external = empty_module();
+    auto& cycle_blocks = no_external.functions.front().blocks;
+    cycle_blocks.front().instructions.push_back(
+        {rolang::ir::Phi{{0, rolang::ir::ValueType::Int64},
+                         {{0, {0, rolang::ir::ValueType::Int64}}}},
+         {1, 1}});
+    cycle_blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{0}, {1, 5}};
+    require_verified(no_external);
+    auto unoptimized_no_external = no_external;
+    auto optimized_no_external = no_external;
+    const auto no_external_result = pass.run(optimized_no_external);
+    require(!no_external_result.changed && no_external_result.rewrites == 0 &&
+                count_instructions<rolang::ir::Phi>(optimized_no_external) == 1,
+            "a Phi with only self-referential incoming values must remain");
+    require_runtime_error(unoptimized_no_external, optimized_no_external,
+                          "phi instruction has no predecessor block");
+}
+
+void test_mutually_recursive_phis_are_not_eliminated() {
+    auto module = empty_module();
+    module.functions.front().blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Return{}, {1, 1}};
+    rolang::ir::BasicBlock first;
+    first.id = 1;
+    first.instructions.push_back(
+        {rolang::ir::Phi{{0, rolang::ir::ValueType::Int64},
+                         {{2, {1, rolang::ir::ValueType::Int64}}}},
+         {2, 1}});
+    first.terminator = rolang::ir::Terminator{rolang::ir::Branch{2}, {2, 5}};
+    module.functions.front().blocks.push_back(std::move(first));
+    rolang::ir::BasicBlock second;
+    second.id = 2;
+    second.instructions.push_back(
+        {rolang::ir::Phi{{1, rolang::ir::ValueType::Int64},
+                         {{1, {0, rolang::ir::ValueType::Int64}}}},
+         {3, 1}});
+    second.terminator = rolang::ir::Terminator{rolang::ir::Branch{1}, {3, 5}};
+    module.functions.front().blocks.push_back(std::move(second));
+
+    require_verified(module);
+    rolang::ir::TrivialPhiEliminationPass pass;
+    const auto result = pass.run(module);
+    require(!result.changed && result.rewrites == 0 &&
+                count_instructions<rolang::ir::Phi>(module) == 2,
+            "mutually recursive Phi values without an external value must remain");
+    require_verified(module);
 }
 
 void test_dce_counts_all_uses_and_preserves_conservative_instructions() {
@@ -829,9 +1191,9 @@ void test_unused_arithmetic_errors_and_execution_are_preserved() {
     auto optimized_error_module = error_module;
     auto pipeline = rolang::ir::make_optimization_pipeline();
     const auto report = pipeline.run_verified(optimized_error_module);
-    require(report.passes.size() == 5 &&
-                report.passes[4].name == "dead-code-elimination" &&
-                report.passes[4].changed == false,
+    require(report.passes.size() == 6 &&
+                report.passes[5].name == "dead-code-elimination" &&
+                report.passes[5].changed == false,
             "pipeline should report the DCE pass without removing unused trapping arithmetic");
     require_runtime_error(error_module, optimized_error_module, "division by zero");
     require(count_instructions<rolang::ir::BinaryOperation>(optimized_error_module) == 1,
@@ -980,7 +1342,8 @@ void test_run_verified_rejects_invalid_input_before_running_passes() {
 void test_normal_pipeline_still_verifies_successfully() {
     auto module = lower_source("print(1 + 2)\n");
     const auto report = optimize(module);
-    require(report.passes.size() == 5 &&
+    require(report.passes.size() == 6 &&
+                report.passes[4].name == "trivial-phi-elimination" &&
                 report.passes.back().name == "dead-code-elimination",
             "normal optimization pipeline should retain its expected pass order");
     require_verified(module);
@@ -1010,6 +1373,11 @@ int main() {
         test_runtime_errors_are_not_folded_away();
         test_dead_constants_and_make_function_are_removed();
         test_dead_phi_removal_reaches_a_fixed_point();
+        test_trivial_phi_replacement_covers_uses_and_preserves_execution();
+        test_self_referential_loop_phi_requires_external_value();
+        test_multiple_dependent_trivial_phis_are_eliminated();
+        test_nontrivial_phis_and_unresolved_cycles_remain();
+        test_mutually_recursive_phis_are_not_eliminated();
         test_dce_counts_all_uses_and_preserves_conservative_instructions();
         test_unused_arithmetic_errors_and_execution_are_preserved();
         test_pass_manager_verifies_after_each_pass_and_stops();

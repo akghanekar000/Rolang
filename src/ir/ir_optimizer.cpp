@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -622,6 +623,260 @@ bool eliminate_dead_code(Function& function, std::size_t& rewrites) {
     return changed;
 }
 
+struct SsaDefinition {
+    Value value;
+    BlockId block = 0;
+    std::size_t instruction = 0;
+    bool is_phi = false;
+};
+
+struct PhiControlFlow {
+    std::map<BlockId, std::set<BlockId>> predecessors;
+    std::map<BlockId, std::set<BlockId>> dominators;
+};
+
+PhiControlFlow phi_control_flow(const Function& function) {
+    PhiControlFlow result;
+    std::map<BlockId, std::set<BlockId>> successors;
+    for (const BasicBlock& block : function.blocks) {
+        result.predecessors.emplace(block.id, std::set<BlockId>{});
+        successors.emplace(block.id, std::set<BlockId>{});
+    }
+
+    for (const BasicBlock& block : function.blocks) {
+        if (!block.terminator) continue;
+        const auto add_edge = [&](BlockId target) {
+            if (successors.count(target) == 0) return;
+            successors[block.id].insert(target);
+            result.predecessors[target].insert(block.id);
+        };
+        std::visit([&](const auto& data) {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr (std::is_same_v<T, Branch>) {
+                add_edge(data.target);
+            } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                add_edge(data.if_true);
+                add_edge(data.if_false);
+            }
+        }, block.terminator->data);
+    }
+
+    std::set<BlockId> all_blocks;
+    for (const BasicBlock& block : function.blocks) all_blocks.insert(block.id);
+    std::set<BlockId> reachable;
+    if (all_blocks.count(0) != 0) {
+        std::vector<BlockId> pending{0};
+        while (!pending.empty()) {
+            const BlockId current = pending.back();
+            pending.pop_back();
+            if (!reachable.insert(current).second) continue;
+            const auto found = successors.find(current);
+            if (found != successors.end())
+                pending.insert(pending.end(), found->second.begin(), found->second.end());
+        }
+    }
+
+    for (BlockId block : all_blocks) {
+        if (block == 0 || reachable.count(block) == 0)
+            result.dominators.emplace(block, std::set<BlockId>{block});
+        else
+            result.dominators.emplace(block, reachable);
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (BlockId block : reachable) {
+            if (block == 0) continue;
+            std::set<BlockId> next;
+            bool first = true;
+            for (BlockId predecessor : result.predecessors.at(block)) {
+                if (reachable.count(predecessor) == 0) continue;
+                if (first) {
+                    next = result.dominators.at(predecessor);
+                    first = false;
+                } else {
+                    std::set<BlockId> intersection;
+                    std::set_intersection(
+                        next.begin(), next.end(),
+                        result.dominators.at(predecessor).begin(),
+                        result.dominators.at(predecessor).end(),
+                        std::inserter(intersection, intersection.end()));
+                    next = std::move(intersection);
+                }
+            }
+            if (first) next.clear();
+            next.insert(block);
+            if (next != result.dominators.at(block)) {
+                result.dominators[block] = std::move(next);
+                changed = true;
+            }
+        }
+    }
+    return result;
+}
+
+std::unordered_map<TemporaryId, SsaDefinition> ssa_definitions(
+    const Function& function) {
+    std::unordered_map<TemporaryId, SsaDefinition> definitions;
+    for (const BasicBlock& block : function.blocks) {
+        for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+            const Instruction& instruction = block.instructions[index];
+            const auto result = std::visit(
+                [](const auto& data) -> std::optional<Value> {
+                    using T = std::decay_t<decltype(data)>;
+                    if constexpr (std::is_same_v<T, StoreVariable>)
+                        return std::nullopt;
+                    else
+                        return data.result;
+                },
+                instruction.data);
+            if (!result) continue;
+            definitions.emplace(result->id,
+                                SsaDefinition{*result, block.id, index,
+                                              std::holds_alternative<Phi>(
+                                                  instruction.data)});
+        }
+    }
+    return definitions;
+}
+
+bool definition_dominates(
+    const SsaDefinition& definition, BlockId use_block, std::size_t use_index,
+    const PhiControlFlow& control_flow) {
+    if (definition.block == use_block)
+        return definition.instruction < use_index;
+    const auto dominators = control_flow.dominators.find(use_block);
+    return dominators != control_flow.dominators.end() &&
+           dominators->second.count(definition.block) != 0;
+}
+
+bool definition_dominates_edge(
+    const SsaDefinition& definition, BlockId predecessor,
+    const Function& function, const PhiControlFlow& control_flow) {
+    const auto block = std::find_if(
+        function.blocks.begin(), function.blocks.end(),
+        [predecessor](const BasicBlock& candidate) {
+            return candidate.id == predecessor;
+        });
+    if (block == function.blocks.end()) return false;
+    return definition_dominates(definition, predecessor,
+                                 block->instructions.size(), control_flow);
+}
+
+std::optional<Value> trivial_phi_replacement(
+    const Function& function, const BasicBlock& block, std::size_t instruction_index,
+    const Phi& phi,
+    const std::unordered_map<TemporaryId, SsaDefinition>& definitions,
+    const PhiControlFlow& control_flow) {
+    if (phi.incoming.empty()) return std::nullopt;
+    const auto predecessors = control_flow.predecessors.find(block.id);
+    if (predecessors == control_flow.predecessors.end() ||
+        predecessors->second.size() != phi.incoming.size())
+        return std::nullopt;
+
+    std::set<BlockId> seen_predecessors;
+    std::optional<Value> replacement;
+    for (const auto& [predecessor, incoming] : phi.incoming) {
+        if (!seen_predecessors.insert(predecessor).second ||
+            predecessors->second.count(predecessor) == 0 ||
+            incoming.type != phi.result.type)
+            return std::nullopt;
+
+        const auto definition = definitions.find(incoming.id);
+        if (definition == definitions.end() ||
+            definition->second.value.type != incoming.type ||
+            !definition_dominates_edge(definition->second, predecessor,
+                                       function, control_flow))
+            return std::nullopt;
+
+        if (incoming.id == phi.result.id) continue;
+        if (!replacement) {
+            replacement = incoming;
+        } else if (replacement->id != incoming.id ||
+                   replacement->type != incoming.type) {
+            return std::nullopt;
+        }
+    }
+
+    if (seen_predecessors != predecessors->second || !replacement)
+        return std::nullopt;
+
+    const auto definition = definitions.find(replacement->id);
+    if (definition == definitions.end() || definition->second.is_phi ||
+        definition->second.value.type != replacement->type ||
+        !definition_dominates(definition->second, block.id, instruction_index,
+                              control_flow))
+        return std::nullopt;
+    return replacement;
+}
+
+void replace_value_uses(Function& function, Value from, Value to) {
+    const auto replace = [&](Value& value) {
+        if (value.id == from.id) value = to;
+    };
+    for (BasicBlock& block : function.blocks) {
+        for (Instruction& instruction : block.instructions) {
+            std::visit([&](auto& data) {
+                using T = std::decay_t<decltype(data)>;
+                if constexpr (std::is_same_v<T, StoreVariable>) {
+                    replace(data.source);
+                } else if constexpr (std::is_same_v<T, UnaryOperation> ||
+                                     std::is_same_v<T, Truthiness>) {
+                    replace(data.operand);
+                } else if constexpr (std::is_same_v<T, BinaryOperation>) {
+                    replace(data.left);
+                    replace(data.right);
+                } else if constexpr (std::is_same_v<T, Call>) {
+                    replace(data.callee);
+                    for (Value& argument : data.arguments) replace(argument);
+                } else if constexpr (std::is_same_v<T, Phi>) {
+                    for (auto& incoming : data.incoming) replace(incoming.second);
+                }
+            }, instruction.data);
+        }
+        if (!block.terminator) continue;
+        std::visit([&](auto& data) {
+            using T = std::decay_t<decltype(data)>;
+            if constexpr (std::is_same_v<T, Return>) {
+                if (data.value) replace(*data.value);
+            } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                replace(data.condition);
+            }
+        }, block.terminator->data);
+    }
+}
+
+bool eliminate_trivial_phis(Function& function, std::size_t& rewrites) {
+    if (function.blocks.empty()) return false;
+    const PhiControlFlow control_flow = phi_control_flow(function);
+    bool changed = false;
+    while (true) {
+        const auto definitions = ssa_definitions(function);
+        bool removed = false;
+        for (BasicBlock& block : function.blocks) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                auto* phi = std::get_if<Phi>(&block.instructions[index].data);
+                if (!phi) continue;
+                const auto replacement = trivial_phi_replacement(
+                    function, block, index, *phi, definitions, control_flow);
+                if (!replacement) continue;
+
+                const Value result = phi->result;
+                replace_value_uses(function, result, *replacement);
+                block.instructions.erase(block.instructions.begin() +
+                                         static_cast<std::ptrdiff_t>(index));
+                ++rewrites;
+                changed = true;
+                removed = true;
+                break;
+            }
+            if (removed) break;
+        }
+        if (!removed) return changed;
+    }
+}
+
 void verify_or_throw(const Module& module, const std::string& failure_prefix) {
     const auto diagnostics = verify(module);
     if (!diagnostics.empty())
@@ -707,6 +962,13 @@ PassResult ControlFlowSimplificationPass::run(Module& module) {
     return result;
 }
 
+PassResult TrivialPhiEliminationPass::run(Module& module) {
+    PassResult result{"trivial-phi-elimination"};
+    for (Function& function : module.functions)
+        result.changed |= eliminate_trivial_phis(function, result.rewrites);
+    return result;
+}
+
 PassResult DeadCodeEliminationPass::run(Module& module) {
     PassResult result{"dead-code-elimination"};
     for (Function& function : module.functions)
@@ -720,6 +982,7 @@ PassManager make_optimization_pipeline() {
     manager.add(std::make_unique<ConstantPropagationPass>());
     manager.add(std::make_unique<ControlFlowSimplificationPass>());
     manager.add(std::make_unique<ControlFlowConstantPropagationPass>());
+    manager.add(std::make_unique<TrivialPhiEliminationPass>());
     manager.add(std::make_unique<DeadCodeEliminationPass>());
     return manager;
 }

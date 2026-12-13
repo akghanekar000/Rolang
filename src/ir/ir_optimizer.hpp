@@ -56,6 +56,11 @@ public:
     PassResult run(Module& module) override;
 };
 
+class TrivialPhiEliminationPass final : public OptimizationPass {
+public:
+    PassResult run(Module& module) override;
+};
+
 class DeadCodeEliminationPass final : public OptimizationPass {
 public:
     PassResult run(Module& module) override;
