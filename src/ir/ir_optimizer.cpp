@@ -371,6 +371,13 @@ bool eliminate_dead_code(Function& function, std::size_t& rewrites) {
     return changed;
 }
 
+void verify_or_throw(const Module& module, const std::string& failure_prefix) {
+    const auto diagnostics = verify(module);
+    if (!diagnostics.empty())
+        throw std::runtime_error(failure_prefix + ": " +
+                                 format_diagnostic(diagnostics.front()));
+}
+
 } // namespace
 
 bool OptimizationReport::changed() const noexcept {
@@ -388,11 +395,17 @@ OptimizationReport PassManager::run(Module& module) {
     OptimizationReport report;
     report.passes.reserve(passes_.size());
     constexpr std::size_t iteration_limit = 64;
+    if (passes_.empty()) {
+        verify_or_throw(module, "optimized IR verification failed");
+        return report;
+    }
+
     for (std::size_t iteration = 0; iteration < iteration_limit; ++iteration) {
         bool iteration_changed = false;
         for (std::size_t index = 0; index < passes_.size(); ++index) {
             PassResult result = passes_[index]->run(module);
             const bool pass_changed = result.changed;
+            const std::string pass_name = result.name;
             if (iteration == 0) {
                 report.passes.push_back(std::move(result));
             } else {
@@ -401,27 +414,17 @@ OptimizationReport PassManager::run(Module& module) {
                 accumulated.rewrites += result.rewrites;
             }
             iteration_changed |= pass_changed;
+            verify_or_throw(module, "optimized IR verification failed after pass '" +
+                                        pass_name + "'");
         }
-        const auto diagnostics = verify(module);
-        if (!diagnostics.empty())
-            throw std::runtime_error("optimized IR verification failed: " +
-                                     format_diagnostic(diagnostics.front()));
         if (!iteration_changed) return report;
     }
     throw std::runtime_error("IR optimization pipeline did not converge");
 }
 
 OptimizationReport PassManager::run_verified(Module& module) {
-    const auto before = verify(module);
-    if (!before.empty())
-        throw std::runtime_error("IR verification failed before optimization: " +
-                                 format_diagnostic(before.front()));
-    OptimizationReport report = run(module);
-    const auto after = verify(module);
-    if (!after.empty())
-        throw std::runtime_error("optimized IR verification failed: " +
-                                 format_diagnostic(after.front()));
-    return report;
+    verify_or_throw(module, "IR verification failed before optimization");
+    return run(module);
 }
 
 PassResult ConstantFoldingPass::run(Module& module) {

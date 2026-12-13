@@ -373,6 +373,33 @@ void test_verifier_rejects_invalid_function_and_block_identifiers() {
     throw std::runtime_error("test program must contain a function declaration");
 }
 
+void test_verifier_rejects_empty_modules_and_functions() {
+    rolang::ir::Module empty_module;
+    require_rejected(empty_module, "module must contain at least one function");
+
+    auto empty_function = lower_source("pass\n");
+    empty_function.functions.at(empty_function.entry).blocks.clear();
+    require_rejected(empty_function, "function must contain an entry basic block");
+}
+
+void test_verifier_rejects_invalid_phi_predecessors() {
+    auto module = lower_source("result = False and True\n");
+    bool changed = false;
+    for (auto& block : module.functions.at(module.entry).blocks) {
+        for (auto& instruction : block.instructions) {
+            if (auto* phi = std::get_if<rolang::ir::Phi>(&instruction.data)) {
+                require(!phi->incoming.empty(), "test phi should have an incoming value");
+                phi->incoming.front().first = 999;
+                changed = true;
+                break;
+            }
+        }
+        if (changed) break;
+    }
+    require(changed, "test program should lower short-circuit logic to a phi");
+    require_rejected(module, "phi incoming block bb999 is not a predecessor");
+}
+
 } // namespace
 
 int main() {
@@ -389,6 +416,8 @@ int main() {
         test_verifier_rejects_invalid_function_calls();
         test_verifier_rejects_invalid_types_and_function_references();
         test_verifier_rejects_invalid_function_and_block_identifiers();
+        test_verifier_rejects_empty_modules_and_functions();
+        test_verifier_rejects_invalid_phi_predecessors();
     } catch (const std::exception& error) {
         std::cerr << "IR test failure: " << error.what() << '\n';
         return 1;

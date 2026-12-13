@@ -644,30 +644,143 @@ void test_unused_arithmetic_errors_and_execution_are_preserved() {
 
 class InvalidatingPass final : public rolang::ir::OptimizationPass {
 public:
+    explicit InvalidatingPass(std::size_t& runs) : runs_(runs) {}
+
     rolang::ir::PassResult run(rolang::ir::Module& module) override {
+        ++runs_;
         auto& terminator = module.functions.front().blocks.front().terminator;
         terminator = rolang::ir::Terminator{
             rolang::ir::Branch{999}, rolang::ir::SourceLocation{}};
         return {"test-invalid-pass", true, 1};
     }
+
+private:
+    std::size_t& runs_;
 };
 
-void test_verified_pass_manager_rejects_invalid_optimized_ir() {
+class ProbePass final : public rolang::ir::OptimizationPass {
+public:
+    explicit ProbePass(std::size_t& runs) : runs_(runs) {}
+
+    rolang::ir::PassResult run(rolang::ir::Module&) override {
+        ++runs_;
+        return {"test-probe-pass", false, 0};
+    }
+
+private:
+    std::size_t& runs_;
+};
+
+class ValidMetadataPass final : public rolang::ir::OptimizationPass {
+public:
+    ValidMetadataPass(std::string name, std::string suffix, std::size_t rewrites,
+                      std::size_t& runs)
+        : name_(std::move(name)), suffix_(std::move(suffix)), rewrites_(rewrites),
+          runs_(runs) {}
+
+    rolang::ir::PassResult run(rolang::ir::Module& module) override {
+        ++runs_;
+        if (runs_ == 1) {
+            module.source_name += suffix_;
+            return {name_, true, rewrites_};
+        }
+        return {name_, false, 0};
+    }
+
+private:
+    std::string name_;
+    std::string suffix_;
+    std::size_t rewrites_;
+    std::size_t& runs_;
+};
+
+void test_pass_manager_verifies_after_each_pass_and_stops() {
     auto module = lower_source("pass\n");
+    std::size_t invalid_pass_runs = 0;
+    std::size_t later_pass_runs = 0;
     rolang::ir::PassManager manager;
-    manager.add(std::make_unique<InvalidatingPass>());
+    manager.add(std::make_unique<InvalidatingPass>(invalid_pass_runs));
+    manager.add(std::make_unique<ProbePass>(later_pass_runs));
+    try {
+        (void)manager.run(module);
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        require(message.find("optimized IR verification failed after pass 'test-invalid-pass'") !=
+                    std::string::npos,
+                "diagnostic should identify the pass that introduced invalid IR");
+        require(message.find("IR verification error in function @<module>#0 bb0") !=
+                    std::string::npos &&
+                    message.find("branch target bb999 does not exist") != std::string::npos,
+                "diagnostic should include verifier reason and function/block context");
+        require(invalid_pass_runs == 1 && later_pass_runs == 0,
+                "PassManager must stop before executing a pass after invalid IR is produced");
+        return;
+    }
+    throw std::runtime_error("PassManager accepted invalid IR produced by an optimization pass");
+}
+
+void test_valid_custom_passes_converge_and_accumulate_rewrites() {
+    auto module = lower_source("pass\n");
+    std::size_t first_runs = 0;
+    std::size_t second_runs = 0;
+    rolang::ir::PassManager manager;
+    manager.add(std::make_unique<ValidMetadataPass>(
+        "test-first-valid-pass", ".first", 2, first_runs));
+    manager.add(std::make_unique<ValidMetadataPass>(
+        "test-second-valid-pass", ".second", 3, second_runs));
+
+    const auto report = manager.run_verified(module);
+    require(first_runs == 2 && second_runs == 2,
+            "both valid passes should run in each of the two optimization iterations");
+    require(report.passes.size() == 2 &&
+                report.passes[0].name == "test-first-valid-pass" &&
+                report.passes[0].changed && report.passes[0].rewrites == 2 &&
+                report.passes[1].name == "test-second-valid-pass" &&
+                report.passes[1].changed && report.passes[1].rewrites == 3,
+            "PassManager should preserve names and accumulate rewrite counts accurately");
+    require(module.source_name == "optimizer_test.rol.first.second",
+            "valid passes should execute in their configured order");
+    require_verified(module);
+}
+
+void test_run_verified_rejects_invalid_input_before_running_passes() {
+    auto module = lower_source("while True:\n    pass\n");
+    bool invalidated = false;
+    for (auto& block : module.functions.front().blocks) {
+        if (!block.terminator) continue;
+        if (auto* branch = std::get_if<rolang::ir::Branch>(&block.terminator->data)) {
+            branch->target = 999;
+            invalidated = true;
+            break;
+        }
+    }
+    require(invalidated, "test input should contain a branch to invalidate");
+
+    std::size_t pass_runs = 0;
+    rolang::ir::PassManager manager;
+    manager.add(std::make_unique<ProbePass>(pass_runs));
     try {
         (void)manager.run_verified(module);
     } catch (const std::exception& error) {
-        require(std::string(error.what()).find("optimized IR verification failed") !=
-                    std::string::npos,
-                "pass manager should report invalid optimized IR clearly");
-        require(std::string(error.what()).find("branch target bb999") !=
-                    std::string::npos,
-                "invalid optimized IR diagnostic should include the verifier reason");
+        require(std::string(error.what()).find("IR verification failed before optimization") !=
+                    std::string::npos &&
+                    std::string(error.what()).find("branch target bb999 does not exist") !=
+                        std::string::npos,
+                "run_verified should report invalid input before optimization");
+        require(pass_runs == 0,
+                "run_verified must not execute a pass when input IR is invalid");
         return;
     }
-    throw std::runtime_error("verified pass manager accepted invalid optimized IR");
+    throw std::runtime_error("run_verified accepted invalid input IR");
+}
+
+void test_normal_pipeline_still_verifies_successfully() {
+    auto module = lower_source("print(1 + 2)\n");
+    const auto report = optimize(module);
+    require(report.passes.size() == 4 &&
+                report.passes.back().name == "dead-code-elimination",
+            "normal optimization pipeline should retain its expected pass order");
+    require_verified(module);
 }
 
 } // namespace
@@ -690,7 +803,10 @@ int main() {
         test_dead_phi_removal_reaches_a_fixed_point();
         test_dce_counts_all_uses_and_preserves_conservative_instructions();
         test_unused_arithmetic_errors_and_execution_are_preserved();
-        test_verified_pass_manager_rejects_invalid_optimized_ir();
+        test_pass_manager_verifies_after_each_pass_and_stops();
+        test_valid_custom_passes_converge_and_accumulate_rewrites();
+        test_run_verified_rejects_invalid_input_before_running_passes();
+        test_normal_pipeline_still_verifies_successfully();
     } catch (const std::exception& error) {
         std::cerr << "IR optimizer test failure: " << error.what() << '\n';
         return 1;
