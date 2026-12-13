@@ -354,6 +354,110 @@ while value > 0:
         self.assertIn("line 1:", ast_vm.stderr)
         self.assertNotIn("IR runtime error", generated.stderr)
 
+    def test_build_native_runs_independently_and_matches_ir_engines(self):
+        source = """\
+def combine(a, b):
+    return a * 10 + b
+def factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+count = 3
+while count > 0:
+    if count == 2:
+        print(combine(count, factorial(3)))
+    count = count - 1
+print(factorial(5))
+print(1.5 + 2, 1 == 1.0, True == 1, "rol" + "ang")
+print(False and (1 // 0), True or (1 // 0))
+global_value = 7
+def inspect(value):
+    local_value = value + 0.5
+    print(local_value, global_value)
+    return local_value
+print(inspect(1))
+"""
+        expected_engines = [
+            self.run_source(source, "run-ir"),
+            self.run_source(source, "run-ir-vm"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "program.rol"
+            executable = Path(directory) / "program"
+            path.write_text(source, encoding="utf-8")
+            built = subprocess.run(
+                [str(COMPILER), "build-native", str(path), "-o", str(executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertTrue(executable.is_file())
+            native = subprocess.run(
+                [str(executable)], text=True, capture_output=True, check=False
+            )
+            self.assertEqual(native.returncode, 0, native.stderr)
+
+            optimized_executable = Path(directory) / "program-opt"
+            optimized_build = subprocess.run(
+                [
+                    str(COMPILER),
+                    "build-native",
+                    str(path),
+                    "-o",
+                    str(optimized_executable),
+                    "--opt",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(optimized_build.returncode, 0, optimized_build.stderr)
+            optimized_native = subprocess.run(
+                [str(optimized_executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(optimized_native.returncode, 0, optimized_native.stderr)
+
+            overwrite = subprocess.run(
+                [str(COMPILER), "build-native", str(path), "-o", str(executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(overwrite.returncode, 0)
+            self.assertIn("refusing to overwrite", overwrite.stderr)
+
+        for result in expected_engines:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(native.stdout, result.stdout)
+        self.assertEqual(optimized_native.stdout, native.stdout)
+
+    def test_build_native_preserves_runtime_errors_and_source_locations(self):
+        source = "print(1 // 0)\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "program.rol"
+            executable = Path(directory) / "program"
+            path.write_text(source, encoding="utf-8")
+            built = subprocess.run(
+                [str(COMPILER), "build-native", str(path), "-o", str(executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            native = subprocess.run(
+                [str(executable)], text=True, capture_output=True, check=False
+            )
+        interpreted = self.run_source(source, "run-ir")
+        bytecode = self.run_source(source, "run-ir-vm")
+        for result in (native, interpreted, bytecode):
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("division by zero", result.stderr)
+        self.assertIn("line 1:9", native.stderr)
+
     def test_ir_command_prints_verified_ir_and_opt_flag_remains_scoped(self):
         source = 'print("ir-must-not-execute")\n'
         result = self.run_source(source, "ir")

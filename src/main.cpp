@@ -3,6 +3,7 @@
 #include "ir/ir_bytecode_backend.hpp"
 #include "ir/ir_interpreter.hpp"
 #include "ir/ir_pipeline.hpp"
+#include "native/native_backend.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
 #include <fstream>
@@ -24,8 +25,8 @@ static void write_file(const std::string& path, const std::string& data) {
 }
 static void usage() {
     std::cerr << "Rolange C++ compiler\n"
-              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir|run-ir-vm> source.rol [-o output] [--opt]\n"
-              << "       --opt is supported only by ir, run-ir, and run-ir-vm\n";
+              << "usage: rolang <tokens|ast|check|ir|compile|run|run-ir|run-ir-vm|build-native> source.rol [-o output] [--opt]\n"
+              << "       --opt is supported only by ir, run-ir, run-ir-vm, and build-native\n";
 }
 static bool report_semantic_errors(const semantics::AnalysisResult& result) {
     if (!result.has_errors()) return false;
@@ -51,13 +52,21 @@ int main(int argc, char** argv) {
         else { usage(); return 2; }
     }
     if(optimize_ir && command!="ir" && command!="run-ir" &&
-       command!="run-ir-vm") { usage(); return 2; }
+       command!="run-ir-vm" && command!="build-native") {
+        usage();
+        return 2;
+    }
+    if(command=="build-native" && output_path.empty()) {
+        std::cerr << "error: build-native requires an output path with -o\n";
+        usage();
+        return 2;
+    }
     try {
         std::string source=read_file(source_path);
         if(command=="tokens") {
             for(const auto& t:tokenize(source)) std::cout<<t.line<<":"<<t.column<<" "<<token_kind_name(t.kind)<<" "<<t.text<<"\n";
         } else if(command=="ir" || command=="run-ir" ||
-                  command=="run-ir-vm") {
+                  command=="run-ir-vm" || command=="build-native") {
             ir::PreparationResult prepared =
                 ir::prepare_source(source, source_path, optimize_ir);
             if (!prepared.success()) {
@@ -72,10 +81,14 @@ int main(int argc, char** argv) {
             } else if (command == "run-ir") {
                 ir::Interpreter interpreter;
                 interpreter.run(module);
-            } else {
+            } else if (command == "run-ir-vm") {
                 Code code = ir::lower_to_bytecode(module);
                 VM vm;
                 vm.run(code);
+            } else {
+                native::build_executable(module, output_path);
+                std::cout << "built native executable " << source_path << " -> "
+                          << output_path << "\n";
             }
         } else {
             Node tree=parse(tokenize(source));

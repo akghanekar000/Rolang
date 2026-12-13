@@ -5,7 +5,11 @@ SEMANTIC_SOURCES := $(wildcard src/semantic/*.cpp)
 SEMANTIC_HEADERS := $(wildcard src/semantic/*.hpp)
 IR_SOURCES := $(wildcard src/ir/*.cpp)
 IR_HEADERS := $(wildcard src/ir/*.hpp)
-CPP_SOURCES := src/main.cpp src/frontend.cpp src/backend.cpp $(SEMANTIC_SOURCES) $(IR_SOURCES)
+NATIVE_RUNTIME_SOURCE := $(abspath src/native/native_runtime.cpp)
+NATIVE_BACKEND_SOURCE := $(abspath src/backend.cpp)
+NATIVE_SOURCES := $(filter-out src/native/native_runtime.cpp,$(wildcard src/native/*.cpp))
+NATIVE_HEADERS := $(wildcard src/native/*.hpp)
+CPP_SOURCES := src/main.cpp src/frontend.cpp src/backend.cpp $(SEMANTIC_SOURCES) $(IR_SOURCES) $(NATIVE_SOURCES)
 CPP_OBJECTS := $(patsubst %.cpp,build/%.o,$(CPP_SOURCES))
 TARGET := build/rolang
 SEMANTIC_TEST_TARGET := build/semantic_tests
@@ -14,6 +18,7 @@ IR_TEST_TARGET := build/ir_tests
 IR_INTERPRETER_TEST_TARGET := build/ir_interpreter_tests
 IR_OPTIMIZER_TEST_TARGET := build/ir_optimizer_tests
 IR_BYTECODE_BACKEND_TEST_TARGET := build/ir_bytecode_backend_tests
+NATIVE_BACKEND_TEST_TARGET := build/native_backend_tests
 SEMANTIC_TEST_OBJECTS := \
 	build/tests/semantic_tests.o \
 	build/src/frontend.o \
@@ -43,6 +48,13 @@ IR_BYTECODE_BACKEND_TEST_OBJECTS := \
 	build/src/backend.o \
 	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
 	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES))
+NATIVE_BACKEND_TEST_OBJECTS := \
+	build/tests/native_backend_tests.o \
+	build/src/frontend.o \
+	build/src/backend.o \
+	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
+	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES)) \
+	$(patsubst src/native/%.cpp,build/src/native/%.o,$(NATIVE_SOURCES))
 
 .PHONY: all clean test
 all: $(TARGET)
@@ -68,14 +80,17 @@ $(IR_OPTIMIZER_TEST_TARGET): $(IR_OPTIMIZER_TEST_OBJECTS)
 $(IR_BYTECODE_BACKEND_TEST_TARGET): $(IR_BYTECODE_BACKEND_TEST_OBJECTS)
 	$(CXX) $(CXXFLAGS) -Isrc $(IR_BYTECODE_BACKEND_TEST_OBJECTS) -o $@
 
-build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADERS)
+$(NATIVE_BACKEND_TEST_TARGET): $(NATIVE_BACKEND_TEST_OBJECTS)
+	$(CXX) $(CXXFLAGS) -Isrc $(NATIVE_BACKEND_TEST_OBJECTS) -o $@
+
+build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADERS) $(NATIVE_HEADERS)
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
+	$(CXX) $(CXXFLAGS) -DROLANG_NATIVE_RUNTIME_SOURCE=\"$(NATIVE_RUNTIME_SOURCE)\" -DROLANG_NATIVE_BACKEND_SOURCE=\"$(NATIVE_BACKEND_SOURCE)\" -Isrc -c $< -o $@
 
 clean:
 	rm -rf build
 
-test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET) $(IR_INTERPRETER_TEST_TARGET) $(IR_OPTIMIZER_TEST_TARGET) $(IR_BYTECODE_BACKEND_TEST_TARGET)
+test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET) $(IR_INTERPRETER_TEST_TARGET) $(IR_OPTIMIZER_TEST_TARGET) $(IR_BYTECODE_BACKEND_TEST_TARGET) $(NATIVE_BACKEND_TEST_TARGET)
 	sh ./tests/smoke.sh ./$(TARGET)
 	python3 tests/test_cpp.py ./$(TARGET)
 	./$(SEMANTIC_TEST_TARGET)
@@ -84,3 +99,4 @@ test: $(TARGET) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST_TARGET) $(IR_TEST_TARGET)
 	./$(IR_INTERPRETER_TEST_TARGET)
 	./$(IR_OPTIMIZER_TEST_TARGET)
 	./$(IR_BYTECODE_BACKEND_TEST_TARGET)
+	./$(NATIVE_BACKEND_TEST_TARGET)

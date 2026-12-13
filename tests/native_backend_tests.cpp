@@ -1,0 +1,127 @@
+#include "ir/ir_pipeline.hpp"
+#include "native/native_backend.hpp"
+
+#include <iostream>
+#include <regex>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+void test_target_detection() {
+    const rolang::native::TargetInfo target = rolang::native::detect_target();
+    require(target.triple == "x86_64-linux-gnu",
+            "native backend selected an unexpected target");
+    require(target.abi == "System V AMD64 ABI",
+            "native backend selected an unexpected ABI");
+    require(!target.compiler.empty() && !target.assembler.empty() &&
+                !target.linker.empty(),
+            "native backend did not report its toolchain");
+}
+
+void test_assembly_for_functions_and_branches() {
+    const auto prepared = rolang::ir::prepare_source(
+        "def add(left, right):\n"
+        "    return left + right\n"
+        "count = 2\n"
+        "while count > 0:\n"
+        "    if count == 1:\n"
+        "        print(add(count, 41))\n"
+        "    count = count - 1\n",
+        "native_backend_test.rol");
+    require(prepared.success(), "native backend test source did not prepare");
+
+    const std::string assembly = rolang::native::emit_assembly(*prepared.module);
+    require(assembly.find(".globl main") != std::string::npos,
+            "assembly is missing the native entry point");
+    require(assembly.find(".Lrolang_fn_") != std::string::npos,
+            "assembly is missing generated function labels");
+    require(assembly.find("rolang_native_call@PLT") != std::string::npos,
+            "assembly is missing native function-call lowering");
+    require(assembly.find("rolang_native_binary@PLT") != std::string::npos,
+            "assembly is missing scalar-operation lowering");
+    require(assembly.find("rolang_vm") == std::string::npos,
+            "generated assembly must not call the Rolang VM");
+    const std::regex frame_allocation("subq \\$([0-9]+), %rsp");
+    bool found_frame = false;
+    for (std::sregex_iterator match(assembly.begin(), assembly.end(),
+                                    frame_allocation),
+         end;
+         match != end; ++match) {
+        found_frame = true;
+        const auto frame_size = std::stoull((*match)[1].str());
+        require(frame_size % 16 == 0,
+                "native stack frame is not aligned to the System V ABI");
+    }
+    require(found_frame, "native assembly did not allocate a stack frame");
+}
+
+void test_phi_assignments_are_emitted_on_predecessor_edges() {
+    using namespace rolang::ir;
+    Function entry;
+    entry.id = 0;
+    entry.name = "<module>";
+    entry.module_entry = true;
+    entry.blocks = {
+        BasicBlock{
+            0,
+            {Instruction{Constant{Value{0, ValueType::Boolean}, true}, {1, 1}},
+             Instruction{Constant{Value{1, ValueType::Int64}, std::int64_t{10}},
+                         {1, 2}}},
+            Terminator{BranchTruthy{Value{0, ValueType::Boolean}, 1, 2}, {1, 1}}},
+        BasicBlock{
+            1,
+            {Instruction{Constant{Value{2, ValueType::Int64}, std::int64_t{20}},
+                         {2, 1}}},
+            Terminator{Branch{2}, {2, 2}}},
+        BasicBlock{
+            2,
+            {Instruction{Phi{Value{3, ValueType::Int64},
+                             {{0, Value{1, ValueType::Int64}},
+                              {1, Value{2, ValueType::Int64}}}},
+                         {3, 1}}},
+            Terminator{Return{Value{3, ValueType::Int64}}, {3, 1}}}};
+    Module module{"phi_test.rol", 0, {entry}};
+
+    const std::string assembly = rolang::native::emit_assembly(module);
+    require(assembly.find(".Lrolang_fn_0_edge_0_2:") != std::string::npos,
+            "assembly is missing the conditional predecessor Phi edge");
+    require(assembly.find(".Lrolang_fn_0_edge_1_2:") != std::string::npos,
+            "assembly is missing the unconditional predecessor Phi edge");
+}
+
+void test_invalid_ir_is_rejected_before_emission() {
+    auto prepared =
+        rolang::ir::prepare_source("print(1)\n", "invalid_ir_test.rol");
+    require(prepared.success(), "valid test source did not prepare");
+    prepared.module->functions.front().blocks.front().terminator.reset();
+    try {
+        (void)rolang::native::emit_assembly(*prepared.module);
+    } catch (const std::exception& error) {
+        require(std::string(error.what()).find("IR verification failed") !=
+                    std::string::npos,
+                "invalid IR was rejected with an unclear diagnostic");
+        return;
+    }
+    throw std::runtime_error("native backend accepted invalid IR");
+}
+
+} // namespace
+
+int main() {
+    try {
+        test_target_detection();
+        test_assembly_for_functions_and_branches();
+        test_phi_assignments_are_emitted_on_predecessor_edges();
+        test_invalid_ir_is_rejected_before_emission();
+        std::cout << "native backend tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "native backend test failure: " << error.what() << '\n';
+        return 1;
+    }
+}
