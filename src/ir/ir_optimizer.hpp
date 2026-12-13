@@ -51,6 +51,11 @@ public:
     PassResult run(Module& module) override;
 };
 
+class DeadCodeEliminationPass final : public OptimizationPass {
+public:
+    PassResult run(Module& module) override;
+};
+
 PassManager make_optimization_pipeline();
 
 } // namespace rolang::ir

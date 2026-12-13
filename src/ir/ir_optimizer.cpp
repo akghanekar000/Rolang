@@ -296,6 +296,81 @@ bool simplify_control_flow(Function& function, std::size_t& rewrites) {
     return changed;
 }
 
+bool eliminate_dead_code(Function& function, std::size_t& rewrites) {
+    bool changed = false;
+    bool iteration_changed;
+    do {
+        std::unordered_map<TemporaryId, std::size_t> uses;
+        const auto count_use = [&](Value value) {
+            ++uses[value.id];
+        };
+        for (const BasicBlock& block : function.blocks) {
+            for (const Instruction& instruction : block.instructions) {
+                std::visit([&](const auto& data) {
+                    using T = std::decay_t<decltype(data)>;
+                    if constexpr (std::is_same_v<T, StoreVariable>) {
+                        count_use(data.source);
+                    } else if constexpr (std::is_same_v<T, UnaryOperation> ||
+                                         std::is_same_v<T, Truthiness>) {
+                        count_use(data.operand);
+                    } else if constexpr (std::is_same_v<T, BinaryOperation>) {
+                        count_use(data.left);
+                        count_use(data.right);
+                    } else if constexpr (std::is_same_v<T, Call>) {
+                        count_use(data.callee);
+                        for (Value argument : data.arguments) count_use(argument);
+                    } else if constexpr (std::is_same_v<T, Phi>) {
+                        for (const auto& incoming : data.incoming)
+                            count_use(incoming.second);
+                    }
+                }, instruction.data);
+            }
+            if (!block.terminator) continue;
+            std::visit([&](const auto& data) {
+                using T = std::decay_t<decltype(data)>;
+                if constexpr (std::is_same_v<T, Return>) {
+                    if (data.value) count_use(*data.value);
+                } else if constexpr (std::is_same_v<T, BranchTruthy>) {
+                    count_use(data.condition);
+                }
+            }, block.terminator->data);
+        }
+
+        iteration_changed = false;
+        for (BasicBlock& block : function.blocks) {
+            auto instruction = block.instructions.begin();
+            while (instruction != block.instructions.end()) {
+                const auto result = std::visit(
+                    [](const auto& data) -> std::optional<Value> {
+                        using T = std::decay_t<decltype(data)>;
+                        if constexpr (std::is_same_v<T, StoreVariable>)
+                            return std::nullopt;
+                        else
+                            return data.result;
+                    },
+                    instruction->data);
+                const bool eligible = std::visit(
+                    [](const auto& data) {
+                        using T = std::decay_t<decltype(data)>;
+                        return std::is_same_v<T, Constant> ||
+                               std::is_same_v<T, MakeFunction> ||
+                               std::is_same_v<T, Phi>;
+                    },
+                    instruction->data);
+                if (result && eligible && uses[result->id] == 0) {
+                    instruction = block.instructions.erase(instruction);
+                    ++rewrites;
+                    iteration_changed = true;
+                } else {
+                    ++instruction;
+                }
+            }
+        }
+        changed |= iteration_changed;
+    } while (iteration_changed);
+    return changed;
+}
+
 } // namespace
 
 bool OptimizationReport::changed() const noexcept {
@@ -370,11 +445,19 @@ PassResult ControlFlowSimplificationPass::run(Module& module) {
     return result;
 }
 
+PassResult DeadCodeEliminationPass::run(Module& module) {
+    PassResult result{"dead-code-elimination"};
+    for (Function& function : module.functions)
+        result.changed |= eliminate_dead_code(function, result.rewrites);
+    return result;
+}
+
 PassManager make_optimization_pipeline() {
     PassManager manager;
     manager.add(std::make_unique<ConstantFoldingPass>());
     manager.add(std::make_unique<ConstantPropagationPass>());
     manager.add(std::make_unique<ControlFlowSimplificationPass>());
+    manager.add(std::make_unique<DeadCodeEliminationPass>());
     return manager;
 }
 

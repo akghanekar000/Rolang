@@ -6,8 +6,10 @@
 
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -94,6 +96,54 @@ void require_runtime_error(rolang::ir::Module& unoptimized,
             "expected optimized runtime error '" + expected + "', got '" + after + "'");
 }
 
+rolang::ir::Module empty_module() {
+    rolang::ir::Module module;
+    module.entry = 0;
+    rolang::ir::Function entry;
+    entry.id = 0;
+    entry.name = "<module>";
+    entry.module_entry = true;
+    entry.blocks.push_back(
+        {0, {}, rolang::ir::Terminator{rolang::ir::Return{}, {1, 1}}});
+    module.functions.push_back(std::move(entry));
+    return module;
+}
+
+void add_helper_function(rolang::ir::Module& module) {
+    rolang::ir::Function helper;
+    helper.id = static_cast<rolang::ir::FunctionId>(module.functions.size());
+    helper.name = "helper";
+    helper.blocks.push_back(
+        {0, {}, rolang::ir::Terminator{rolang::ir::Return{}, {1, 1}}});
+    module.functions.push_back(std::move(helper));
+}
+
+bool has_result_id(const rolang::ir::Module& module, rolang::ir::TemporaryId id) {
+    for (const auto& function : module.functions)
+        for (const auto& block : function.blocks)
+            for (const auto& instruction : block.instructions) {
+                const auto result = std::visit(
+                    [](const auto& data) -> std::optional<rolang::ir::Value> {
+                        using T = std::decay_t<decltype(data)>;
+                        if constexpr (std::is_same_v<T, rolang::ir::StoreVariable>)
+                            return std::nullopt;
+                        else
+                            return data.result;
+                    },
+                    instruction.data);
+                if (result && result->id == id) return true;
+            }
+    return false;
+}
+
+rolang::ir::PassResult eliminate_dead_code(rolang::ir::Module& module) {
+    require_verified(module);
+    rolang::ir::DeadCodeEliminationPass pass;
+    auto result = pass.run(module);
+    require_verified(module);
+    return result;
+}
+
 void test_integer_float_boolean_and_nested_folding() {
     auto module = lower_source(
         "integer = 10 + 20\n"
@@ -151,7 +201,7 @@ void test_constant_propagation_and_reassignment() {
             "unoptimized test IR should contain variable loads");
     const auto report = optimize(module);
     require(report.changed(), "constant propagation should report changes");
-    require(report.passes.size() == 3 &&
+    require(report.passes.size() == 4 &&
                 report.passes[1].name == "constant-propagation" &&
                 report.passes[1].changed,
             "optimization report should identify constant propagation");
@@ -216,7 +266,7 @@ void test_constant_true_and_false_branches() {
         auto unoptimized = lower_source(item.first);
         auto module = unoptimized;
         const auto report = optimize(module);
-        require(report.passes.size() == 3 &&
+        require(report.passes.size() == 4 &&
                     report.passes[2].name == "control-flow-simplification" &&
                     report.passes[2].changed && report.passes[2].rewrites > 0,
                 "optimization report should describe control-flow simplification");
@@ -405,6 +455,193 @@ void test_runtime_errors_are_not_folded_away() {
     }
 }
 
+void test_dead_constants_and_make_function_are_removed() {
+    auto module = empty_module();
+    const rolang::ir::SourceLocation location{7, 9};
+    auto& block = module.functions.front().blocks.front();
+    block.instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{10}},
+         location},
+        {rolang::ir::Constant{{1, rolang::ir::ValueType::Int64}, std::int64_t{20}},
+         location}};
+    block.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{rolang::ir::Value{1, rolang::ir::ValueType::Int64}}, location};
+
+    const auto constant_result = eliminate_dead_code(module);
+    require(constant_result.name == "dead-code-elimination" &&
+                constant_result.changed && constant_result.rewrites == 1,
+            "DCE should report the single unused constant removal");
+    require(!has_result_id(module, 0) && has_result_id(module, 1),
+            "DCE should remove only the unused constant and retain the returned constant");
+    const auto& retained = module.functions.front().blocks.front().instructions.front();
+    require(retained.source.line == location.line &&
+                retained.source.column == location.column &&
+                std::get<rolang::ir::Constant>(retained.data).result.id == 1,
+            "DCE should preserve retained source locations and temporary IDs");
+
+    auto function_module = empty_module();
+    add_helper_function(function_module);
+    function_module.functions.front().blocks.front().instructions.push_back(
+        {rolang::ir::MakeFunction{{5, rolang::ir::ValueType::Function}, 1}, location});
+    const auto function_result = eliminate_dead_code(function_module);
+    require(function_result.changed && function_result.rewrites == 1 &&
+                count_instructions<rolang::ir::MakeFunction>(function_module) == 0,
+            "DCE should remove an unused MakeFunction result");
+    require(function_module.functions.size() == 2 &&
+                function_module.functions[1].id == 1 &&
+                function_module.functions[1].blocks.front().id == 0,
+            "DCE must not remove functions or alter function and block IDs");
+}
+
+void test_dead_phi_removal_reaches_a_fixed_point() {
+    auto module = empty_module();
+    auto& blocks = module.functions.front().blocks;
+    blocks.front().instructions.push_back(
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{42}},
+         {2, 3}});
+    blocks.front().terminator =
+        rolang::ir::Terminator{rolang::ir::Branch{1}, {2, 3}};
+    rolang::ir::BasicBlock merge;
+    merge.id = 1;
+    merge.instructions.push_back(
+        {rolang::ir::Phi{{1, rolang::ir::ValueType::Int64},
+                         {{0, {0, rolang::ir::ValueType::Int64}}}},
+         {4, 5}});
+    merge.terminator = rolang::ir::Terminator{rolang::ir::Return{}, {4, 5}};
+    blocks.push_back(std::move(merge));
+
+    auto pipeline_module = module;
+    const auto result = eliminate_dead_code(module);
+    require(result.changed && result.rewrites == 2,
+            "iterative DCE should remove the dead phi and its newly unused input constant");
+    require(count_instructions<rolang::ir::Phi>(module) == 0 &&
+                count_instructions<rolang::ir::Constant>(module) == 0,
+            "dead phi chains should be eliminated to a fixed point");
+    require(module.functions.front().blocks.size() == 2 &&
+                module.functions.front().blocks[0].id == 0 &&
+                module.functions.front().blocks[1].id == 1 &&
+                std::holds_alternative<rolang::ir::Branch>(
+                    module.functions.front().blocks[0].terminator->data),
+            "DCE must preserve terminators, CFG structure, and block IDs");
+
+    auto pipeline = rolang::ir::make_optimization_pipeline();
+    const auto report = pipeline.run_verified(pipeline_module);
+    require(report.passes.size() == 4 &&
+                report.passes[3].name == "dead-code-elimination" &&
+                report.passes[3].changed && report.passes[3].rewrites == 2,
+            "PassManager should report and accumulate exact DCE rewrites across iterations");
+}
+
+void test_dce_counts_all_uses_and_preserves_conservative_instructions() {
+    auto module = empty_module();
+    add_helper_function(module);
+    auto& entry = module.functions.front().blocks.front();
+    const rolang::ir::SourceLocation location{3, 4};
+    const auto value = [](rolang::ir::TemporaryId id, rolang::ir::ValueType type) {
+        return rolang::ir::Value{id, type};
+    };
+    entry.instructions = {
+        {rolang::ir::Constant{value(0, rolang::ir::ValueType::Int64), std::int64_t{10}},
+         location},
+        {rolang::ir::StoreVariable{"stored", value(0, rolang::ir::ValueType::Int64)},
+         location},
+        {rolang::ir::LoadVariable{value(2, rolang::ir::ValueType::Dynamic), "missing"},
+         location},
+        {rolang::ir::Constant{value(3, rolang::ir::ValueType::Int64), std::int64_t{3}},
+         location},
+        {rolang::ir::UnaryOperation{value(4, rolang::ir::ValueType::Int64), "-",
+                                    value(3, rolang::ir::ValueType::Int64)},
+         location},
+        {rolang::ir::Constant{value(5, rolang::ir::ValueType::Int64), std::int64_t{4}},
+         location},
+        {rolang::ir::BinaryOperation{value(6, rolang::ir::ValueType::Int64), "+",
+                                     value(3, rolang::ir::ValueType::Int64),
+                                     value(5, rolang::ir::ValueType::Int64)},
+         location},
+        {rolang::ir::Truthiness{value(7, rolang::ir::ValueType::Boolean),
+                                value(3, rolang::ir::ValueType::Int64)},
+         location},
+        {rolang::ir::LoadVariable{value(8, rolang::ir::ValueType::Function), "print"},
+         location},
+        {rolang::ir::Call{value(9, rolang::ir::ValueType::Null),
+                          value(8, rolang::ir::ValueType::Function),
+                          {value(0, rolang::ir::ValueType::Int64)}},
+         location},
+        {rolang::ir::MakeFunction{value(10, rolang::ir::ValueType::Function), 1},
+         location},
+        {rolang::ir::Call{value(11, rolang::ir::ValueType::Null),
+                          value(10, rolang::ir::ValueType::Function), {}},
+         location},
+        {rolang::ir::Constant{value(12, rolang::ir::ValueType::Int64), std::int64_t{99}},
+         location},
+        {rolang::ir::Constant{value(13, rolang::ir::ValueType::Boolean), true}, location}};
+    entry.terminator = rolang::ir::Terminator{
+        rolang::ir::BranchTruthy{value(13, rolang::ir::ValueType::Boolean), 1, 2},
+        location};
+
+    rolang::ir::BasicBlock phi_block;
+    phi_block.id = 1;
+    phi_block.instructions.push_back(
+        {rolang::ir::Phi{value(14, rolang::ir::ValueType::Int64),
+                         {{0, value(0, rolang::ir::ValueType::Int64)}}},
+         location});
+    phi_block.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{value(14, rolang::ir::ValueType::Int64)}, location};
+    rolang::ir::BasicBlock return_block;
+    return_block.id = 2;
+    return_block.terminator = rolang::ir::Terminator{
+        rolang::ir::Return{value(12, rolang::ir::ValueType::Int64)}, location};
+    module.functions.front().blocks.push_back(std::move(phi_block));
+    module.functions.front().blocks.push_back(std::move(return_block));
+
+    const auto result = eliminate_dead_code(module);
+    require(!result.changed && result.rewrites == 0,
+            "all values used by instructions, phi edges, or terminators must be retained");
+    require(has_result_id(module, 0) && has_result_id(module, 3) &&
+                has_result_id(module, 5) && has_result_id(module, 12) &&
+                has_result_id(module, 13) && has_result_id(module, 14),
+            "DCE must count Store, operation, call, phi, Return, and branch uses");
+    require(count_instructions<rolang::ir::LoadVariable>(module) == 2 &&
+                count_instructions<rolang::ir::UnaryOperation>(module) == 1 &&
+                count_instructions<rolang::ir::BinaryOperation>(module) == 1 &&
+                count_instructions<rolang::ir::Truthiness>(module) == 1 &&
+                count_instructions<rolang::ir::StoreVariable>(module) == 1 &&
+                count_instructions<rolang::ir::Call>(module) == 2,
+            "DCE must preserve loads, operations, truthiness, stores, and calls");
+    require(count_instructions<rolang::ir::Phi>(module) == 1 &&
+                count_instructions<rolang::ir::MakeFunction>(module) == 1,
+            "DCE must retain used phi and MakeFunction results");
+}
+
+void test_unused_arithmetic_errors_and_execution_are_preserved() {
+    auto error_module = empty_module();
+    auto& block = error_module.functions.front().blocks.front();
+    block.instructions = {
+        {rolang::ir::Constant{{0, rolang::ir::ValueType::Int64}, std::int64_t{1}}, {1, 1}},
+        {rolang::ir::Constant{{1, rolang::ir::ValueType::Int64}, std::int64_t{0}}, {1, 5}},
+        {rolang::ir::BinaryOperation{{2, rolang::ir::ValueType::Int64}, "//",
+                                     {0, rolang::ir::ValueType::Int64},
+                                     {1, rolang::ir::ValueType::Int64}},
+         {1, 3}}};
+    auto optimized_error_module = error_module;
+    auto pipeline = rolang::ir::make_optimization_pipeline();
+    const auto report = pipeline.run_verified(optimized_error_module);
+    require(report.passes.size() == 4 &&
+                report.passes[3].name == "dead-code-elimination" &&
+                report.passes[3].changed == false,
+            "pipeline should report the DCE pass without removing unused trapping arithmetic");
+    require_runtime_error(error_module, optimized_error_module, "division by zero");
+    require(count_instructions<rolang::ir::BinaryOperation>(optimized_error_module) == 1,
+            "unused arithmetic must remain executable so its runtime error is observable");
+
+    auto unoptimized = lower_source("print(1 + 2, \"same\")\n");
+    auto optimized = unoptimized;
+    optimize(optimized);
+    require_same_output(unoptimized, optimized);
+    require(execute(optimized) == std::vector<std::string>{"3 same"},
+            "optimized and unoptimized IR should produce identical output");
+}
+
 class InvalidatingPass final : public rolang::ir::OptimizationPass {
 public:
     rolang::ir::PassResult run(rolang::ir::Module& module) override {
@@ -449,6 +686,10 @@ int main() {
         test_calls_invalidate_variable_constants();
         test_propagation_does_not_cross_function_boundaries();
         test_runtime_errors_are_not_folded_away();
+        test_dead_constants_and_make_function_are_removed();
+        test_dead_phi_removal_reaches_a_fixed_point();
+        test_dce_counts_all_uses_and_preserves_conservative_instructions();
+        test_unused_arithmetic_errors_and_execution_are_preserved();
         test_verified_pass_manager_rejects_invalid_optimized_ir();
     } catch (const std::exception& error) {
         std::cerr << "IR optimizer test failure: " << error.what() << '\n';
