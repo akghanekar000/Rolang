@@ -8,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace rolang::native {
 namespace {
@@ -22,8 +23,48 @@ struct NativeFunctionObject {
         std::make_shared<rolang::Function>();
 };
 
-std::uint64_t steps = 0;
-std::uint64_t call_depth = 0;
+struct RuntimeState {
+    std::uint64_t steps = 0;
+    std::uint64_t call_depth = 0;
+    std::vector<std::unique_ptr<std::string>> strings;
+    std::vector<std::unique_ptr<NativeFunctionObject>> functions;
+
+    std::string* own_string(std::string value) {
+        auto allocation = std::make_unique<std::string>(std::move(value));
+        std::string* pointer = allocation.get();
+        strings.push_back(std::move(allocation));
+        return pointer;
+    }
+
+    NativeFunctionObject* own_function(NativeFunction entry,
+                                       const char* name) {
+        auto allocation = std::make_unique<NativeFunctionObject>();
+        allocation->entry = entry;
+        allocation->name = name;
+        NativeFunctionObject* pointer = allocation.get();
+        functions.push_back(std::move(allocation));
+        return pointer;
+    }
+};
+
+RuntimeState& runtime_state() {
+    static RuntimeState state;
+    return state;
+}
+
+class CallDepthGuard {
+public:
+    explicit CallDepthGuard(RuntimeState& state) : state_(state) {
+        ++state_.call_depth;
+    }
+    ~CallDepthGuard() { --state_.call_depth; }
+
+    CallDepthGuard(const CallDepthGuard&) = delete;
+    CallDepthGuard& operator=(const CallDepthGuard&) = delete;
+
+private:
+    RuntimeState& state_;
+};
 
 [[noreturn]] void fail(const std::string& message, int line, int column) {
     std::cerr << "line " << line << ':' << column << ": " << message << '\n';
@@ -94,7 +135,7 @@ void from_value(NativeValue* result, const rolang::Value& value) {
             return;
         case rolang::ValueType::String: {
             result->tag = static_cast<std::uint64_t>(NativeTag::String);
-            auto* string = new std::string(*value.get_string());
+            auto* string = runtime_state().own_string(*value.get_string());
             result->payload = reinterpret_cast<std::uintptr_t>(string);
             return;
         }
@@ -120,12 +161,14 @@ void evaluate_at_source(int line, int column, Operation operation) {
 } // namespace
 
 extern "C" void rolang_native_reset() {
-    steps = 0;
-    call_depth = 0;
+    RuntimeState& state = runtime_state();
+    if (state.call_depth != 0)
+        fail("cannot reset native runtime during a function call", 0, 0);
+    state.steps = 0;
 }
 
 extern "C" void rolang_native_tick(int line, int column) {
-    if (++steps > instruction_limit)
+    if (++runtime_state().steps > instruction_limit)
         fail("execution limit exceeded", line, column);
 }
 
@@ -159,7 +202,8 @@ extern "C" void rolang_native_load(NativeValue* result,
 extern "C" void rolang_native_string(NativeValue* result, const char* bytes,
                                      std::uint64_t length) {
     result->tag = static_cast<std::uint64_t>(NativeTag::String);
-    auto* string = new std::string(bytes, static_cast<std::size_t>(length));
+    auto* string = runtime_state().own_string(
+        std::string(bytes, static_cast<std::size_t>(length)));
     result->payload = reinterpret_cast<std::uintptr_t>(string);
 }
 
@@ -167,7 +211,7 @@ extern "C" void rolang_native_make_function(NativeValue* result,
                                             NativeFunction function,
                                             const char* name) {
     result->tag = static_cast<std::uint64_t>(NativeTag::Function);
-    auto* callable = new NativeFunctionObject{function, name};
+    auto* callable = runtime_state().own_function(function, name);
     result->payload = reinterpret_cast<std::uintptr_t>(callable);
 }
 
@@ -221,14 +265,14 @@ extern "C" void rolang_native_call(NativeValue* result,
     }
     if (tag(*callee) != NativeTag::Function)
         fail("object is not callable", line, column);
-    if (call_depth >= recursion_limit)
+    RuntimeState& state = runtime_state();
+    if (state.call_depth >= recursion_limit)
         fail("maximum call depth exceeded", line, column);
     NativeFunctionObject* function = function_object(*callee);
     if (!function || !function->entry)
         fail("function value is invalid", line, column);
-    ++call_depth;
+    CallDepthGuard call_depth(state);
     function->entry(result, arguments, count, line, column);
-    --call_depth;
 }
 
 extern "C" [[noreturn]] void rolang_native_trap(const char* message, int line,

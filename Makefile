@@ -52,6 +52,7 @@ NATIVE_BACKEND_TEST_OBJECTS := \
 	build/tests/native_backend_tests.o \
 	build/src/frontend.o \
 	build/src/backend.o \
+	build/src/native/native_runtime.o \
 	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
 	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES)) \
 	$(patsubst src/native/%.cpp,build/src/native/%.o,$(NATIVE_SOURCES))

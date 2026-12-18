@@ -1,6 +1,9 @@
 #include "ir/ir_pipeline.hpp"
+#include "backend.hpp"
 #include "native/native_backend.hpp"
+#include "native/native_runtime.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <regex>
 #include <stdexcept>
@@ -10,6 +13,59 @@ namespace {
 
 void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
+}
+
+void return_first_argument(rolang::native::NativeValue* result,
+                           const rolang::native::NativeValue* arguments,
+                           std::uint64_t count, int, int) {
+    if (count != 1) throw std::runtime_error("unexpected native test arity");
+    *result = arguments[0];
+}
+
+std::string native_string(const rolang::native::NativeValue& value) {
+    require(value.tag ==
+                static_cast<std::uint64_t>(rolang::native::NativeTag::String),
+            "expected a native string value");
+    const auto* string = reinterpret_cast<const std::string*>(
+        static_cast<std::uintptr_t>(value.payload));
+    require(string != nullptr, "native string payload is null");
+    return *string;
+}
+
+void test_runtime_owns_copied_strings_and_functions() {
+    using namespace rolang::native;
+    rolang_native_reset();
+
+    NativeValue original;
+    const char initial[] = "start";
+    rolang_native_string(&original, initial, sizeof(initial) - 1);
+    NativeValue copied = original;
+
+    for (int index = 0; index < 1000; ++index) {
+        NativeValue suffix;
+        const char byte = 'x';
+        rolang_native_string(&suffix, &byte, 1);
+        NativeValue concatenated;
+        rolang_native_binary(&concatenated, &copied, &suffix, "+", 1, 1);
+        copied = concatenated;
+    }
+    require(native_string(original) == "start",
+            "copying or concatenating invalidated an earlier string");
+    require(native_string(copied) == "start" + std::string(1000, 'x'),
+            "native string concatenation lost data");
+
+    NativeValue function;
+    rolang_native_make_function(&function, return_first_argument, "identity");
+    NativeValue returned;
+    rolang_native_call(&returned, &function, &copied, 1, 1, 1);
+    require(native_string(returned) == native_string(copied),
+            "native function argument/return lost its string payload");
+
+    rolang_native_reset();
+    NativeValue returned_after_reset;
+    rolang_native_call(&returned_after_reset, &function, &original, 1, 1, 1);
+    require(native_string(returned_after_reset) == "start",
+            "runtime reset invalidated a live string or function");
 }
 
 void test_target_detection() {
@@ -115,6 +171,7 @@ void test_invalid_ir_is_rejected_before_emission() {
 int main() {
     try {
         test_target_detection();
+        test_runtime_owns_copied_strings_and_functions();
         test_assembly_for_functions_and_branches();
         test_phi_assignments_are_emitted_on_predecessor_edges();
         test_invalid_ir_is_rejected_before_emission();

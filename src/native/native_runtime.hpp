@@ -24,6 +24,8 @@ using NativeFunction = void (*)(NativeValue*, const NativeValue*,
                                 std::uint64_t, int, int);
 
 extern "C" {
+// Resets per-execution counters. Runtime-owned values remain alive until process
+// shutdown so that copied NativeValue payloads cannot become dangling.
 void rolang_native_reset();
 void rolang_native_tick(int line, int column);
 void rolang_native_enter(const char* name, std::uint64_t argument_count,

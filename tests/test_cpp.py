@@ -458,6 +458,39 @@ print(inspect(1))
             self.assertIn("division by zero", result.stderr)
         self.assertIn("line 1:9", native.stderr)
 
+    def test_build_native_preserves_string_values_across_calls_and_loops(self):
+        source = """\
+global_text = "global"
+def decorate(value):
+    local_text = value + "-local"
+    return local_text
+result = decorate(global_text)
+count = 0
+while count < 100:
+    result = result + "x"
+    count = count + 1
+print(global_text, result)
+"""
+        expected = self.run_source(source, "run-ir")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "strings.rol"
+            executable = Path(directory) / "strings"
+            path.write_text(source, encoding="utf-8")
+            built = subprocess.run(
+                [str(COMPILER), "build-native", str(path), "-o", str(executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            native = subprocess.run(
+                [str(executable)], text=True, capture_output=True, check=False
+            )
+
+        self.assertEqual(native.returncode, 0, native.stderr)
+        self.assertEqual(native.stdout, expected.stdout)
+        self.assertEqual(native.stdout, "global global-local" + "x" * 100 + "\n")
+
     def test_ir_command_prints_verified_ir_and_opt_flag_remains_scoped(self):
         source = 'print("ir-must-not-execute")\n'
         result = self.run_source(source, "ir")
