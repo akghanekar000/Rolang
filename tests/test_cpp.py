@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,73 @@ class CppCompilerTests(unittest.TestCase):
         result = self.run_source(source, command)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
+
+    def assert_native_differential(self, source, error=None, location=None):
+        engines = {
+            "run-ir": self.run_source(source, "run-ir"),
+            "run-ir-vm": self.run_source(source, "run-ir-vm"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "program.rol"
+            path.write_text(source, encoding="utf-8")
+            for name, options in (
+                ("build-native", []),
+                ("build-native --opt", ["--opt"]),
+            ):
+                executable = Path(directory) / (
+                    "program-opt" if options else "program"
+                )
+                built = subprocess.run(
+                    [
+                        str(COMPILER),
+                        "build-native",
+                        str(path),
+                        "-o",
+                        str(executable),
+                        *options,
+                    ],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertEqual(built.returncode, 0, built.stderr)
+                engines[name] = subprocess.run(
+                    [str(executable)],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=15,
+                )
+
+        if error is None:
+            for name, result in engines.items():
+                with self.subTest(engine=name):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(result.stdout, engines["run-ir"].stdout)
+            return
+
+        for name, result in engines.items():
+            with self.subTest(engine=name):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(error, result.stderr)
+                if location is not None:
+                    locations = (
+                        location
+                        if isinstance(location[0], tuple)
+                        else (location,)
+                    )
+                    self.assertTrue(
+                        any(
+                            re.search(
+                                rf"(?<!\d){line}[:(]{column}(?!\d)",
+                                result.stderr,
+                            )
+                            for line, column in locations
+                        ),
+                        f"expected one of {locations}, got: {result.stderr}",
+                    )
 
     def test_calls_nested_calls_recursion_and_argument_order(self):
         self.assert_runs(
@@ -490,6 +558,101 @@ print(global_text, result)
         self.assertEqual(native.returncode, 0, native.stderr)
         self.assertEqual(native.stdout, expected.stdout)
         self.assertEqual(native.stdout, "global global-local" + "x" * 100 + "\n")
+
+    def test_native_differential_integer_and_float64_edges(self):
+        self.assert_native_differential(
+            """\
+print(9223372036854775807, -9223372036854775808)
+print(-9223372036854775808 % -1)
+print(-7 // 3, 7 // -3, -7 // -3)
+print(-7 % 3, 7 % -3, -7 % -3)
+print(9007199254740993 == 9007199254740992.0)
+print(9007199254740993 > 9007199254740992.0)
+print(9223372036854775807 < 9223372036854775808.0)
+print(-9223372036854775808 == -9223372036854775808.0)
+print(-0.0, -0.0 == 0.0, not -0.0)
+print(5e-324 > 0.0)
+print(-5.5 % 2.0, 5.5 % -2.0)
+print(-7.5 // 2.0, 7.5 // -2.0)
+print(True == True, False == False, True == False)
+"""
+        )
+
+    def test_native_differential_runtime_errors_preserve_category_and_location(self):
+        cases = (
+            ("print(9223372036854775807 + 1)\n", "+", "integer overflow"),
+            ("print(-9223372036854775808 - 1)\n", "-", "integer overflow"),
+            ("print(3037000500 * 3037000500)\n", "*", "integer overflow"),
+            ("print(-9223372036854775808 // -1)\n", "//", "integer overflow"),
+            ("print(1 // 0)\n", "//", "division by zero"),
+            ("print(1 % 0)\n", "%", "modulo by zero"),
+            ("print(1.0 / 0.0)\n", "/", "division by zero"),
+            ("print(1e308 * 1e308)\n", "*", "arithmetic result is not finite"),
+            (
+                "def add(value):\n    return value + 1\nadd(True)\n",
+                "+",
+                "numeric operation requires numbers",
+            ),
+            (
+                "def less(left, right):\n    return left < right\nless(True, False)\n",
+                "<",
+                "numeric operation requires numbers",
+            ),
+        )
+        for source, operator, error in cases:
+            operation_line = next(
+                line for line in source.splitlines() if operator in line
+            )
+            line_number = source.splitlines().index(operation_line) + 1
+            location = (line_number, operation_line.rindex(operator) + 1)
+            with self.subTest(source=source):
+                self.assert_native_differential(source, error, location)
+
+    def test_native_differential_dynamic_control_flow_and_short_circuit(self):
+        self.assert_native_differential(
+            """\
+def safe(value):
+    return value and (value or (1 // 0))
+def choose(left, right):
+    if left and right:
+        return "both"
+    else:
+        if left or right:
+            return "one"
+        else:
+            return "none"
+def descend(value):
+    if value <= 0:
+        return 0
+    return descend(value - 1) + 1
+count = 0
+total = 0
+while count < 5:
+    if count < 2:
+        total = total + descend(count + 1)
+    else:
+        if count == 2 or count == 3:
+            total = total + 10
+        else:
+            total = total + 100
+    count = count + 1
+print(safe(False), safe(True))
+print(choose(False, False), choose(True, False), choose(True, True))
+print(total, descend(8))
+"""
+        )
+
+    def test_native_differential_runtime_limits_are_deterministic(self):
+        self.assert_native_differential(
+            "while True:\n    pass\n",
+            "execution limit exceeded",
+            ((1, 1), (1, 7)),
+        )
+        self.assert_native_differential(
+            "def recurse():\n    return recurse()\nrecurse()\n",
+            "maximum call depth exceeded",
+            (2, 19),
+        )
 
     def test_ir_command_prints_verified_ir_and_opt_flag_remains_scoped(self):
         source = 'print("ir-must-not-execute")\n'

@@ -127,19 +127,27 @@ void test_phi_assignments_are_emitted_on_predecessor_edges() {
             0,
             {Instruction{Constant{Value{0, ValueType::Boolean}, true}, {1, 1}},
              Instruction{Constant{Value{1, ValueType::Int64}, std::int64_t{10}},
-                         {1, 2}}},
+                         {1, 2}},
+             Instruction{Constant{Value{4, ValueType::Int64}, std::int64_t{11}},
+                         {1, 3}}},
             Terminator{BranchTruthy{Value{0, ValueType::Boolean}, 1, 2}, {1, 1}}},
         BasicBlock{
             1,
             {Instruction{Constant{Value{2, ValueType::Int64}, std::int64_t{20}},
-                         {2, 1}}},
+                         {2, 1}},
+             Instruction{Constant{Value{5, ValueType::Int64}, std::int64_t{21}},
+                         {2, 2}}},
             Terminator{Branch{2}, {2, 2}}},
         BasicBlock{
             2,
             {Instruction{Phi{Value{3, ValueType::Int64},
                              {{0, Value{1, ValueType::Int64}},
                               {1, Value{2, ValueType::Int64}}}},
-                         {3, 1}}},
+                         {3, 1}},
+             Instruction{Phi{Value{6, ValueType::Int64},
+                             {{0, Value{4, ValueType::Int64}},
+                              {1, Value{5, ValueType::Int64}}}},
+                         {3, 2}}},
             Terminator{Return{Value{3, ValueType::Int64}}, {3, 1}}}};
     Module module{"phi_test.rol", 0, {entry}};
 
