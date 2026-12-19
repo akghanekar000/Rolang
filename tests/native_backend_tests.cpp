@@ -1,13 +1,21 @@
 #include "ir/ir_pipeline.hpp"
+#include "ir/ir_verifier.hpp"
 #include "backend.hpp"
 #include "native/native_backend.hpp"
 #include "native/native_runtime.hpp"
 
+#include <cerrno>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -116,7 +124,82 @@ void test_assembly_for_functions_and_branches() {
     require(found_frame, "native assembly did not allocate a stack frame");
 }
 
-void test_phi_assignments_are_emitted_on_predecessor_edges() {
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+        std::string pattern =
+            (std::filesystem::temp_directory_path() / "rolang-phi-test-XXXXXX")
+                .string();
+        std::vector<char> writable(pattern.begin(), pattern.end());
+        writable.push_back('\0');
+        char* result = mkdtemp(writable.data());
+        if (!result)
+            throw std::runtime_error("cannot create native Phi test directory");
+        path_ = result;
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path_, error);
+    }
+
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+struct ProcessResult {
+    int status;
+    std::string output;
+};
+
+ProcessResult run_executable(const std::filesystem::path& executable) {
+    int output_pipe[2];
+    if (pipe(output_pipe) != 0)
+        throw std::runtime_error("cannot create native Phi test output pipe");
+
+    const pid_t child = fork();
+    if (child < 0) {
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        throw std::runtime_error("cannot start native Phi test executable");
+    }
+    if (child == 0) {
+        close(output_pipe[0]);
+        if (dup2(output_pipe[1], STDOUT_FILENO) < 0) _exit(126);
+        close(output_pipe[1]);
+        execl(executable.c_str(), executable.c_str(),
+              static_cast<char*>(nullptr));
+        _exit(127);
+    }
+
+    close(output_pipe[1]);
+    std::string output;
+    char buffer[256];
+    while (true) {
+        const ssize_t count = read(output_pipe[0], buffer, sizeof(buffer));
+        if (count > 0) {
+            output.append(buffer, static_cast<std::size_t>(count));
+        } else if (count == 0) {
+            break;
+        } else if (errno != EINTR) {
+            close(output_pipe[0]);
+            throw std::runtime_error("cannot read native Phi test output");
+        }
+    }
+    close(output_pipe[0]);
+
+    int wait_status = 0;
+    while (waitpid(child, &wait_status, 0) < 0) {
+        if (errno == EINTR) continue;
+        throw std::runtime_error("cannot wait for native Phi test executable");
+    }
+    const int status = WIFEXITED(wait_status) ? WEXITSTATUS(wait_status) : 128;
+    return {status, std::move(output)};
+}
+
+rolang::ir::Module make_cross_dependent_phi_module() {
     using namespace rolang::ir;
     Function entry;
     entry.id = 0;
@@ -125,37 +208,80 @@ void test_phi_assignments_are_emitted_on_predecessor_edges() {
     entry.blocks = {
         BasicBlock{
             0,
-            {Instruction{Constant{Value{0, ValueType::Boolean}, true}, {1, 1}},
+            {Instruction{Constant{Value{0, ValueType::Int64}, std::int64_t{0}},
+                         {1, 1}},
              Instruction{Constant{Value{1, ValueType::Int64}, std::int64_t{10}},
                          {1, 2}},
-             Instruction{Constant{Value{4, ValueType::Int64}, std::int64_t{11}},
-                         {1, 3}}},
-            Terminator{BranchTruthy{Value{0, ValueType::Boolean}, 1, 2}, {1, 1}}},
+             Instruction{Constant{Value{2, ValueType::Int64}, std::int64_t{20}},
+                         {1, 3}},
+             Instruction{Constant{Value{3, ValueType::Int64}, std::int64_t{1}},
+                         {1, 4}},
+             Instruction{Constant{Value{4, ValueType::Int64}, std::int64_t{3}},
+                         {1, 5}}},
+            Terminator{Branch{1}, {1, 6}}},
         BasicBlock{
             1,
-            {Instruction{Constant{Value{2, ValueType::Int64}, std::int64_t{20}},
+            {Instruction{Phi{Value{5, ValueType::Int64},
+                             {{0, Value{0, ValueType::Int64}},
+                              {2, Value{8, ValueType::Int64}}}},
                          {2, 1}},
-             Instruction{Constant{Value{5, ValueType::Int64}, std::int64_t{21}},
-                         {2, 2}}},
-            Terminator{Branch{2}, {2, 2}}},
+             Instruction{Phi{Value{6, ValueType::Int64},
+                             {{0, Value{1, ValueType::Int64}},
+                              {2, Value{7, ValueType::Int64}}}},
+                         {2, 2}},
+             Instruction{Phi{Value{7, ValueType::Int64},
+                             {{0, Value{2, ValueType::Int64}},
+                              {2, Value{6, ValueType::Int64}}}},
+                         {2, 3}},
+             Instruction{BinaryOperation{Value{9, ValueType::Boolean}, "<",
+                                         Value{5, ValueType::Int64},
+                                         Value{4, ValueType::Int64}},
+                         {2, 4}}},
+            Terminator{BranchTruthy{Value{9, ValueType::Boolean}, 2, 3},
+                       {2, 5}}},
         BasicBlock{
             2,
-            {Instruction{Phi{Value{3, ValueType::Int64},
-                             {{0, Value{1, ValueType::Int64}},
-                              {1, Value{2, ValueType::Int64}}}},
-                         {3, 1}},
-             Instruction{Phi{Value{6, ValueType::Int64},
-                             {{0, Value{4, ValueType::Int64}},
-                              {1, Value{5, ValueType::Int64}}}},
-                         {3, 2}}},
-            Terminator{Return{Value{3, ValueType::Int64}}, {3, 1}}}};
-    Module module{"phi_test.rol", 0, {entry}};
+            {Instruction{BinaryOperation{Value{8, ValueType::Int64}, "+",
+                                         Value{5, ValueType::Int64},
+                                         Value{3, ValueType::Int64}},
+                         {3, 1}}},
+            Terminator{Branch{1}, {3, 2}}},
+        BasicBlock{
+            3,
+            {Instruction{LoadVariable{Value{10, ValueType::Function}, "print"},
+                         {4, 1}},
+             Instruction{Call{Value{11, ValueType::Null}, Value{10, ValueType::Function},
+                               {Value{6, ValueType::Int64}, Value{7, ValueType::Int64}}},
+                         {4, 2}}},
+            Terminator{Return{std::nullopt}, {4, 3}}}};
+    return Module{"cross_dependent_phi_test.rol", 0, {entry}};
+}
 
-    const std::string assembly = rolang::native::emit_assembly(module);
-    require(assembly.find(".Lrolang_fn_0_edge_0_2:") != std::string::npos,
-            "assembly is missing the conditional predecessor Phi edge");
-    require(assembly.find(".Lrolang_fn_0_edge_1_2:") != std::string::npos,
-            "assembly is missing the unconditional predecessor Phi edge");
+void test_cross_dependent_phi_copies_execute_correctly() {
+    const rolang::ir::Module module = make_cross_dependent_phi_module();
+    const auto diagnostics = rolang::ir::verify(module);
+    require(diagnostics.empty(),
+            diagnostics.empty() ? "" : rolang::ir::format_diagnostic(diagnostics.front()));
+
+    TemporaryDirectory temporary;
+    for (const bool optimize : {false, true}) {
+        auto prepared = rolang::ir::prepare_module(module, optimize);
+        require(prepared.success(),
+                prepared.diagnostics.empty()
+                    ? "hand-built Phi module did not prepare"
+                    : prepared.diagnostics.front());
+
+        const std::filesystem::path executable =
+            temporary.path() / (optimize ? "phi-optimized" : "phi-unoptimized");
+        rolang::native::build_executable(*prepared.module, executable.string());
+        const ProcessResult result = run_executable(executable);
+        require(result.status == 0,
+                "native Phi executable exited with status " +
+                    std::to_string(result.status));
+        require(result.output == "20 10\n",
+                "cross-dependent Phi values produced '" + result.output +
+                    "' instead of '20 10\\n'");
+    }
 }
 
 void test_invalid_ir_is_rejected_before_emission() {
@@ -181,7 +307,7 @@ int main() {
         test_target_detection();
         test_runtime_owns_copied_strings_and_functions();
         test_assembly_for_functions_and_branches();
-        test_phi_assignments_are_emitted_on_predecessor_edges();
+        test_cross_dependent_phi_copies_execute_correctly();
         test_invalid_ir_is_rejected_before_emission();
         std::cout << "native backend tests passed\n";
         return 0;
