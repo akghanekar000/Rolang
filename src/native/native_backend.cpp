@@ -27,15 +27,11 @@
 #include <variant>
 #include <vector>
 
-#ifndef ROLANG_NATIVE_RUNTIME_SOURCE
-#define ROLANG_NATIVE_RUNTIME_SOURCE "src/native/native_runtime.cpp"
-#endif
-#ifndef ROLANG_NATIVE_BACKEND_SOURCE
-#define ROLANG_NATIVE_BACKEND_SOURCE "src/backend.cpp"
-#endif
-
 namespace rolang::native {
 namespace {
+
+constexpr char native_runtime_library_name[] =
+    "librolang_native_runtime.a";
 
 using ir::BlockId;
 using ir::Function;
@@ -703,6 +699,28 @@ void write_file(const std::filesystem::path& path, const std::string& content) {
     if (!output) throw std::runtime_error("failed writing native assembly file");
 }
 
+std::filesystem::path runtime_library_path() {
+    std::error_code error;
+    const std::filesystem::path executable =
+        std::filesystem::read_symlink("/proc/self/exe", error);
+    if (error || executable.empty())
+        throw std::runtime_error(
+            "cannot locate running compiler executable for native runtime support");
+
+    const std::filesystem::path library =
+        executable.parent_path() / native_runtime_library_name;
+    if (!std::filesystem::is_regular_file(library, error) || error)
+        throw std::runtime_error(
+            "native runtime support library is missing beside compiler: '" +
+            library.string() + "'");
+    std::ifstream input(library, std::ios::binary);
+    if (!input)
+        throw std::runtime_error(
+            "native runtime support library is not readable: '" +
+            library.string() + "'");
+    return library;
+}
+
 } // namespace
 
 TargetInfo detect_target() {
@@ -735,6 +753,7 @@ std::string emit_assembly(const ir::Module& module) {
 void build_executable(const ir::Module& module, const std::string& output_path) {
     (void)detect_target();
     const std::string assembly = emit_module_assembly(module);
+    const std::filesystem::path runtime_library = runtime_library_path();
     if (output_path.empty())
         throw std::invalid_argument("native output path cannot be empty");
 
@@ -759,8 +778,7 @@ void build_executable(const ir::Module& module, const std::string& output_path) 
 
     const std::vector<std::string> command = {
         "g++", "-std=c++17", "-O2", assembly_path.string(),
-        ROLANG_NATIVE_RUNTIME_SOURCE, ROLANG_NATIVE_BACKEND_SOURCE, "-o",
-        executable_path.string()};
+        runtime_library.string(), "-o", executable_path.string()};
     const int status = run_process(command, false);
     if (status != 0)
         throw std::runtime_error("native assembly or link failed (g++ exit " +

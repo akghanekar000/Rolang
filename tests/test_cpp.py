@@ -1,4 +1,5 @@
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -558,6 +559,71 @@ print(global_text, result)
         self.assertEqual(native.returncode, 0, native.stderr)
         self.assertEqual(native.stdout, expected.stdout)
         self.assertEqual(native.stdout, "global global-local" + "x" * 100 + "\n")
+
+    def test_build_native_works_from_relocated_compiler_package(self):
+        source = """\
+def combine(left, right):
+    return left + right
+print(combine(40, 2), 9007199254740993 > 9007199254740992.0)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            installation = root / "relocated"
+            installation.mkdir()
+            relocated_compiler = installation / "rolang"
+            runtime_library = installation / "librolang_native_runtime.a"
+            shutil.copy2(COMPILER, relocated_compiler)
+            shutil.copy2(COMPILER.parent / runtime_library.name, runtime_library)
+            self.assertFalse((installation / "src").exists())
+
+            source_path = root / "program.rol"
+            source_path.write_text(source, encoding="utf-8")
+            executable = root / "standalone-program"
+            built = subprocess.run(
+                [
+                    str(relocated_compiler),
+                    "build-native",
+                    str(source_path),
+                    "-o",
+                    str(executable),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertTrue(executable.is_file())
+
+            # The generated program has the runtime linked in and no longer
+            # depends on the compiler's support archive.
+            runtime_library.unlink()
+            native = subprocess.run(
+                [str(executable)],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(native.returncode, 0, native.stderr)
+            self.assertEqual(native.stdout, "42 True\n")
+
+            missing_support = subprocess.run(
+                [
+                    str(relocated_compiler),
+                    "build-native",
+                    str(source_path),
+                    "-o",
+                    str(root / "missing-support-program"),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertNotEqual(missing_support.returncode, 0)
+            self.assertIn("native runtime support library is missing", missing_support.stderr)
+            self.assertFalse((root / "missing-support-program").exists())
 
     def test_native_differential_integer_and_float64_edges(self):
         self.assert_native_differential(
