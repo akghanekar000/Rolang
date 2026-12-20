@@ -4,6 +4,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -182,6 +183,62 @@ void test_checked_errors() {
         "integer division, modulo, or negative exponent boundary behavior was incorrect");
 }
 
+void require_cycle_rejection_without_mutation(const std::string& operation) {
+    const rolang::Value a =
+        rolang::Value::list(std::vector<rolang::Value>{});
+    const rolang::Value alias = a;
+    const rolang::Value b = rolang::Value::list({alias});
+    bool rejected = false;
+    try {
+        if (operation == "append a") {
+            (void)rolang::ValueOperations::list_append(a, a);
+        } else if (operation == "append b to a") {
+            (void)rolang::ValueOperations::list_append(a, b);
+        } else if (operation == "set b[0] to b") {
+            rolang::ValueOperations::list_set(
+                b, rolang::Value::int64(0), b);
+        } else if (operation == "append b to aliased a") {
+            (void)rolang::ValueOperations::list_append(alias, b);
+        } else {
+            throw std::runtime_error("unknown cycle mutation test");
+        }
+    } catch (const std::runtime_error& error) {
+        rejected = std::string(error.what()).find(
+                       "list mutation would create a reference cycle") !=
+                   std::string::npos;
+    }
+
+    require(rejected, operation + " should reject the cycle-producing mutation");
+    require(*rolang::ValueOperations::list_length(a).get_int64() == 0,
+            operation + " changed the empty list before rejecting the cycle");
+    require(*rolang::ValueOperations::list_length(b).get_int64() == 1,
+            operation + " changed the existing nested list before rejecting the cycle");
+    require(rolang::ValueOperations::equal(
+                rolang::ValueOperations::list_get(b, rolang::Value::int64(0)), a),
+            operation + " corrupted the existing nested element");
+    require(rolang::ValueOperations::equal(a, alias),
+            operation + " broke the existing alias");
+    require(rolang::ValueOperations::display(a) == "[]" &&
+                rolang::ValueOperations::display(b) == "[[]]",
+            operation + " left a corrupted list representation");
+}
+
+void test_list_cycle_rejection_preserves_existing_values() {
+    require_cycle_rejection_without_mutation("append a");
+    require_cycle_rejection_without_mutation("append b to a");
+    require_cycle_rejection_without_mutation("set b[0] to b");
+    require_cycle_rejection_without_mutation("append b to aliased a");
+
+    const rolang::Value inner = rolang::Value::list({rolang::Value::int64(7)});
+    const rolang::Value outer = rolang::Value::list({inner});
+    const rolang::Value alias = outer;
+    (void)rolang::ValueOperations::list_append(inner, rolang::Value::int64(8));
+    require(rolang::ValueOperations::equal(alias, outer),
+            "valid shared aliases should retain list identity");
+    require(rolang::ValueOperations::display(outer) == "[[7, 8]]",
+            "valid non-cyclic nested list mutation should succeed");
+}
+
 } // namespace
 
 int main() {
@@ -193,6 +250,7 @@ int main() {
         test_boolean_numeric_rejection();
         test_float_edges_and_non_finite_values();
         test_checked_errors();
+        test_list_cycle_rejection_preserves_existing_values();
     } catch (const std::exception& error) {
         std::cerr << "runtime test failure: " << error.what() << '\n';
         return 1;

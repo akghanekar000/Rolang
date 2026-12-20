@@ -244,6 +244,30 @@ void test_list_runtime_failures_match_all_engines() {
                           "append() takes 2 arguments, got 3");
     compare_failure_paths("values = []\nappend(values, values)\n",
                           "list mutation would create a reference cycle");
+    compare_failure_paths(
+        "a = []\n"
+        "b = [a]\n"
+        "append(a, b)\n",
+        "list mutation would create a reference cycle");
+    compare_failure_paths(
+        "a = []\n"
+        "b = [a]\n"
+        "b[0] = b\n",
+        "list mutation would create a reference cycle");
+    compare_failure_paths(
+        "a = []\n"
+        "alias = a\n"
+        "b = [alias]\n"
+        "append(a, b)\n",
+        "list mutation would create a reference cycle");
+    compare_source_paths(
+        "a = []\n"
+        "inner = [1, 2]\n"
+        "outer = [inner]\n"
+        "alias = outer\n"
+        "append(inner, 3)\n"
+        "print(alias == outer, alias[0], len(outer))\n",
+        true);
 }
 
 Module conditional_phi_module(bool condition) {
