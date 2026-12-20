@@ -73,9 +73,11 @@ if True:
 An identifier starts with a letter or `_` and continues with letters, digits,
 or `_`. `def`, `return`, `if`, `else`, `while`, `pass`, `and`, `or`, `not`,
 `True`, `False`, and `None` are reserved words. Assignment has the form
-`name = expression`; only a bare name can be assigned. Assignment is a
+`name = expression` or `list_expression[index] = expression`. Assignment is a
 statement, not an expression, and there is no separate declaration syntax.
-It evaluates the right-hand expression before storing its value.
+It evaluates the assignment target (including its index) before the value.
+Name assignment replaces a binding; indexed assignment mutates the existing
+list object.
 
 At module execution, assignment stores or replaces a module-global name,
 including assignment in a module-level `if` or `while` suite. In a function,
@@ -101,10 +103,11 @@ Output:
 10
 ```
 
-**Invalid**:
+**Implemented**:
 
 ```rol
-items[0] = 1  # indexing and non-name assignment targets are unsupported
+items = [10, 20, 30]
+items[0] = 1
 ```
 
 ## Name lookup and scope
@@ -113,7 +116,8 @@ When a function reads a name, lookup checks, in order:
 
 1. The current function's parameters and locals.
 2. The current module-global mapping.
-3. The built-in `print`, if no local or global named `print` was found.
+3. The built-ins `print`, `len`, and `append`, if no local or global with that
+   name was found.
 
 There are no enclosing-function closure scopes. A function created while
 executing another function does not capture that function's local frame; it
@@ -151,7 +155,10 @@ evaluates the callee and then arguments from left to right before calling.
 The number of supplied arguments must exactly equal the parameter count.
 There are no default, keyword-only, or named-call arguments. The built-in
 `print` accepts zero or more arguments and emits their displayed forms
-separated by one space, followed by a newline.
+separated by one space, followed by a newline. `len(list)` returns an Int64
+element count. `append(list, value)` mutates the list and returns `None`.
+Both built-ins enforce exact arity at runtime; `len` and `append` reject a
+non-list first argument with a source-located runtime error.
 
 Each user-function call gets a fresh local mapping populated from its
 parameters. Calls may be nested or recursive; functions are values and can be
@@ -201,7 +208,7 @@ counter resets for the next run. This bounds loops as well as recursive work.
 
 ## Values and type behavior
 
-The active runtime uses tagged `Int64`, `Float64`, Boolean, String, Null,
+The active runtime uses tagged `Int64`, `Float64`, Boolean, String, List, Null,
 Function, and built-in-function values:
 
 | Source value | Runtime representation |
@@ -211,8 +218,10 @@ Function, and built-in-function values:
 | `True`, `False` | Boolean |
 | `None` | Null |
 | Quoted literal | String |
+| List literal | Mutable List value |
 | User-defined function | Function value |
 | `print` when not shadowed | Built-in function value |
+| `len`, `append` when not shadowed | Built-in function values |
 
 Float64 uses IEEE 754 binary64; the C++ build rejects platforms whose
 `double` does not provide that format. Float64 display uses deterministic
@@ -244,6 +253,38 @@ identity. These numeric semantics are **implemented and approved for V1**.
 ```rol
 print("value: " + 3)  # string concatenation requires two strings
 ```
+
+## Lists
+
+List literals use square brackets, allow zero or more comma-separated
+expressions, and may be nested or contain values of different types. Indexing
+uses `list[index]`; indexed assignment replaces an existing element without
+changing the list's length. Lists are mutable. Assigning a list to another
+variable shares the same list identity; it does not copy the elements.
+`append(list, value)` adds one element to the end and returns `None`.
+`len(list)` returns the current element count as Int64.
+
+An index must be Int64; there is no conversion from Float64, Boolean, String,
+or other types. Negative indices are rejected rather than counted from the
+end. Reading or assigning an index at or beyond the list length fails with
+`list index out of range`; list assignment does not extend the list. Indexing
+a non-list fails with `indexing requires a list` (assignment uses
+`index assignment requires a list`). `len` and `append` reject non-list
+arguments, and both built-ins reject incorrect arity. Invalid operations are
+runtime errors with the source location of the operation.
+
+An empty list is falsey; a non-empty list is truthy. List equality is identity
+equality: aliases compare equal, while separately created lists compare
+unequal even if their elements match. Nested lists follow the same rule.
+Displaying a list uses bracketed, comma-separated elements, with strings
+quoted inside the representation. To keep reference-counted ownership
+acyclic, mutation that would create a direct or indirect list-reference cycle
+is rejected with `list mutation would create a reference cycle`.
+
+The AST bytecode VM, direct IR interpreter, and IR-to-bytecode VM support these
+operations, including optimized IR. The native backend deliberately rejects
+list construction, indexing, mutation, and unshadowed `len`/`append` with
+source-located diagnostics; it does not fall back to a VM.
 
 ## Arithmetic, comparisons, and evaluation
 
@@ -284,9 +325,10 @@ undefined names, Boolean results, and mixed precedence.
 
 ### Truthiness used by conditions and Boolean operators
 
-`None`, `False`, numeric zero (including negative zero), and the empty string
-are falsey. `True`, nonzero numbers, non-empty strings, user functions, and
-the built-in `print` are truthy. Conditions do not require a Boolean. This is
+`None`, `False`, numeric zero (including negative zero), the empty string,
+and an empty list are falsey. `True`, nonzero numbers, non-empty strings,
+non-empty lists, user functions, and the built-ins `print`, `len`, and
+`append` are truthy. Conditions do not require a Boolean. This is
 **implemented and tested** for the runtime value classes.
 
 ### Operator precedence and associativity
@@ -373,7 +415,7 @@ and any future catchable-error model remain unresolved.
 ## Unsupported features and incomplete areas
 
 The active C++ implementation does not support declarations with `let`/`var`,
-lists, indexing, `for`, `break`, `continue`, imports, classes, comprehensions,
+`for`, `break`, `continue`, imports, classes, comprehensions,
 exceptions, lambdas, closures, keyword arguments, default parameters,
 multiline string literals, or full Python compatibility. `src/rolang.h`,
 `src/parser.c`, and `src/vm.c` describe an older C prototype with a different

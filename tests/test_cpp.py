@@ -364,6 +364,114 @@ while value > 0:
         self.assertEqual(generated.stdout, bytecode.stdout)
         self.assertEqual(optimized.stdout, bytecode.stdout)
 
+    def test_lists_match_vm_and_ir_engines_with_and_without_optimization(self):
+        source = """\
+empty = []
+single = [7]
+mixed = [1, "two", True, None, [3, 4]]
+numbers = [10, 20, 30]
+alias = numbers
+alias[1] = 99
+append(numbers, 40)
+nested = [[1], [2, [3]]]
+nested[1][1][0] = 42
+print(empty, len(empty), not empty)
+print(single, len(single), not single, mixed)
+print(numbers, numbers[1], numbers[3], len(numbers))
+print(numbers == alias, numbers == [10, 99, 30, 40])
+print(nested)
+print(append(empty, "added"), empty)
+"""
+        expected = [
+            "[] 0 True",
+            '[7] 1 False [1, "two", True, None, [3, 4]]',
+            "[10, 99, 30, 40] 99 40 4",
+            "True False",
+            "[[1], [2, [42]]]",
+            'None ["added"]',
+        ]
+        checked = self.run_source(source, "check")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        for command, options in (
+            ("run", []),
+            ("run-ir", []),
+            ("run-ir", ["--opt"]),
+            ("run-ir-vm", []),
+            ("run-ir-vm", ["--opt"]),
+        ):
+            with self.subTest(engine=command, options=options):
+                result = self.run_source(source, command, *options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_list_runtime_errors_are_source_located_across_engines(self):
+        cases = (
+            ("values = [1]\nprint(values[-1])\n", "negative list index is not supported", 2),
+            ("values = [1]\nprint(values[0.0])\n", "list index must be Int64", 2),
+            ("values = [1]\nvalues[0.0] = 2\n", "list index must be Int64", 2),
+            ("values = [1]\nprint(values[1])\n", "list index out of range", 2),
+            ("print(len(1))\n", "len() argument must be a list", 1),
+            ("len()\n", "len() takes 1 argument, got 0", 1),
+            ("append(1, 2)\n", "append() first argument must be a list", 1),
+            ("append([], 1, 2)\n", "append() takes 2 arguments, got 3", 1),
+            ("print(missing[0])\n", "undefined name 'missing'", 1),
+        )
+        for source, message, line in cases:
+            for command, options in (
+                ("run", []),
+                ("run-ir", []),
+                ("run-ir", ["--opt"]),
+                ("run-ir-vm", []),
+                ("run-ir-vm", ["--opt"]),
+            ):
+                with self.subTest(command=command, options=options, message=message):
+                    result = self.run_source(source, command, *options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                    self.assertRegex(result.stderr, rf"(?<!\d){line}[:(]")
+
+    def test_native_backend_rejects_lists_without_vm_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "program.rol"
+            path.write_text("values = [1]\nprint(values[0])\n", encoding="utf-8")
+            for options in ([], ["--opt"]):
+                result = subprocess.run(
+                    [
+                        str(COMPILER),
+                        "build-native",
+                        str(path),
+                        "-o",
+                        str(Path(directory) / ("program-opt" if options else "program")),
+                        *options,
+                    ],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("native backend does not support list literal", result.stderr)
+                self.assertIn("at 1:", result.stderr)
+
+            path.write_text(
+                "def size(values):\n    return len(values)\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [
+                    str(COMPILER),
+                    "build-native",
+                    str(path),
+                    "-o",
+                    str(Path(directory) / "size"),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("built-in list function 'len'", result.stderr)
+            self.assertIn("at 2:", result.stderr)
+
     def test_run_ir_vm_preserves_runtime_errors_and_source_locations(self):
         source = "print(1 // 0)\n"
         for options in ((), ("--opt",)):

@@ -136,7 +136,8 @@ bool has_result_id(const rolang::ir::Module& module, rolang::ir::TemporaryId id)
                 const auto result = std::visit(
                     [](const auto& data) -> std::optional<rolang::ir::Value> {
                         using T = std::decay_t<decltype(data)>;
-                        if constexpr (std::is_same_v<T, rolang::ir::StoreVariable>)
+                        if constexpr (std::is_same_v<T, rolang::ir::StoreVariable> ||
+                                      std::is_same_v<T, rolang::ir::IndexSet>)
                             return std::nullopt;
                         else
                             return data.result;

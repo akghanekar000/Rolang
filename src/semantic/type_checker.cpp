@@ -25,6 +25,7 @@ const char* type_name(TypeKind kind) {
         case TypeKind::Int64: return "Int64";
         case TypeKind::Float64: return "Float64";
         case TypeKind::String: return "String";
+        case TypeKind::List: return "List";
         case TypeKind::Function: return "Function";
     }
     throw std::logic_error("unknown semantic type");

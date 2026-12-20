@@ -15,7 +15,7 @@ using FunctionId = std::uint32_t;
 using BlockId = std::uint32_t;
 using TemporaryId = std::uint32_t;
 
-enum class ValueType { Dynamic, Int64, Float64, Boolean, String, Null, Function };
+enum class ValueType { Dynamic, Int64, Float64, Boolean, String, List, Null, Function };
 
 struct Value {
     TemporaryId id = 0;
@@ -58,6 +58,23 @@ struct Call {
     std::vector<Value> arguments;
 };
 
+struct MakeList {
+    Value result;
+    std::vector<Value> elements;
+};
+
+struct IndexGet {
+    Value result;
+    Value list;
+    Value index;
+};
+
+struct IndexSet {
+    Value list;
+    Value index;
+    Value source;
+};
+
 struct MakeFunction {
     Value result;
     FunctionId function;
@@ -74,7 +91,8 @@ struct Phi {
 };
 
 using InstructionData = std::variant<Constant, LoadVariable, StoreVariable,
-                                     UnaryOperation, BinaryOperation, Call,
+                                     UnaryOperation, BinaryOperation, Call, MakeList,
+                                     IndexGet, IndexSet,
                                      MakeFunction, Truthiness, Phi>;
 
 struct SourceLocation {

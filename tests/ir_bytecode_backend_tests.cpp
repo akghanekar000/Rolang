@@ -7,6 +7,8 @@
 #include "ir/ir_verifier.hpp"
 #include "semantic/semantic_analyzer.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -126,9 +128,18 @@ void compare_failure_paths(const std::string& source, const std::string& message
     const Execution generated = run_vm(rolang::ir::lower_to_bytecode(module));
     require_same_failure(ast, interpreted, message, "AST VM versus direct IR");
     require_same_failure(ast, generated, message, "AST VM versus IR bytecode VM");
-    require(ast.error.find("1:") != std::string::npos &&
-                interpreted.error.find("1:") != std::string::npos &&
-                generated.error.find("1:") != std::string::npos,
+    const auto last_newline = source.find_last_not_of('\n');
+    const std::size_t expected_line =
+        last_newline == std::string::npos
+            ? 1
+            : static_cast<std::size_t>(
+                  std::count(source.begin(), source.begin() +
+                                                 static_cast<std::ptrdiff_t>(last_newline + 1),
+                             '\n')) + 1;
+    const std::string line_marker = std::to_string(expected_line) + ":";
+    require(ast.error.find(line_marker) != std::string::npos &&
+                interpreted.error.find(line_marker) != std::string::npos &&
+                generated.error.find(line_marker) != std::string::npos,
             "runtime failures should retain source line and column information");
 
     Module optimized = module;
@@ -192,10 +203,47 @@ void test_source_differential_programs() {
         "def combine(left, right):\n"
         "    return left * 10 + right\n"
         "print(combine(mark(1), mark(2)))\n",
+        "empty = []\n"
+        "single = [7]\n"
+        "mixed = [1, \"two\", True, None, [3, 4]]\n"
+        "numbers = [10, 20, 30]\n"
+        "alias = numbers\n"
+        "alias[1] = 99\n"
+        "append(numbers, 40)\n"
+        "nested = [[1], [2, [3]]]\n"
+        "nested[1][1][0] = 42\n"
+        "print(empty, len(empty), not empty)\n"
+        "print(single, len(single), mixed)\n"
+        "print(numbers, numbers[1], numbers[3], len(numbers))\n"
+        "print(numbers == alias, numbers == [10, 99, 30, 40])\n"
+        "print(nested)\n"
+        "print(append(empty, \"added\"), empty)\n",
     };
 
     for (const std::string& source : programs)
         compare_source_paths(source, true);
+}
+
+void test_list_runtime_failures_match_all_engines() {
+    compare_failure_paths("values = [1]\nprint(values[-1])\n",
+                          "negative list index is not supported");
+    compare_failure_paths("values = [1]\nprint(values[0.0])\n",
+                          "list index must be Int64");
+    compare_failure_paths("values = [1]\nvalues[0.0] = 2\n",
+                          "list index must be Int64");
+    compare_failure_paths("values = [1]\nprint(values[1])\n",
+                          "list index out of range");
+    compare_failure_paths("values = [1]\nvalues[1] = 2\n",
+                          "list index out of range");
+    compare_failure_paths("value = 1\nprint(value[0])\n",
+                          "indexing requires a list");
+    compare_failure_paths("print(len(1))\n", "len() argument must be a list");
+    compare_failure_paths("len()\n", "len() takes 1 argument, got 0");
+    compare_failure_paths("append(1, 2)\n", "append() first argument must be a list");
+    compare_failure_paths("append([], 1, 2)\n",
+                          "append() takes 2 arguments, got 3");
+    compare_failure_paths("values = []\nappend(values, values)\n",
+                          "list mutation would create a reference cycle");
 }
 
 Module conditional_phi_module(bool condition) {
@@ -561,6 +609,7 @@ void test_shared_ir_preparation_pipeline() {
 int main() {
     try {
         test_source_differential_programs();
+        test_list_runtime_failures_match_all_engines();
         test_conditional_and_multiple_phi_edges();
         test_loop_backedge_parallel_phi_copies();
         test_runtime_failures_and_optimization();

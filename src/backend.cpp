@@ -3,12 +3,14 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace rolang {
 
@@ -20,11 +22,22 @@ Value Value::float64(double value) {
 }
 Value Value::boolean(bool value) { return Value{Storage{value}}; }
 Value Value::string(std::string value) { return Value{Storage{std::move(value)}}; }
+Value Value::list(std::vector<Value> values) {
+    auto result = std::make_shared<List>();
+    result->elements = std::move(values);
+    return Value{Storage{std::move(result)}};
+}
+Value Value::list(std::shared_ptr<List> value) {
+    if (!value) throw std::runtime_error("list value cannot be null");
+    return Value{Storage{std::move(value)}};
+}
 Value Value::function(std::shared_ptr<Function> value) {
     if (!value) throw std::runtime_error("function value cannot be null");
     return Value{Storage{std::move(value)}};
 }
-Value Value::builtin_print() { return Value{Storage{BuiltinPrint{}}}; }
+Value Value::builtin_print() { return Value{Storage{BuiltinFunction{BuiltinKind::Print}}}; }
+Value Value::builtin_len() { return Value{Storage{BuiltinFunction{BuiltinKind::Len}}}; }
+Value Value::builtin_append() { return Value{Storage{BuiltinFunction{BuiltinKind::Append}}}; }
 
 ValueType Value::type() const noexcept {
     if (std::holds_alternative<std::monostate>(storage_)) return ValueType::Null;
@@ -32,6 +45,7 @@ ValueType Value::type() const noexcept {
     if (std::holds_alternative<double>(storage_)) return ValueType::Float64;
     if (std::holds_alternative<bool>(storage_)) return ValueType::Boolean;
     if (std::holds_alternative<std::string>(storage_)) return ValueType::String;
+    if (std::holds_alternative<std::shared_ptr<List>>(storage_)) return ValueType::List;
     if (std::holds_alternative<std::shared_ptr<Function>>(storage_)) return ValueType::Function;
     return ValueType::BuiltinFunction;
 }
@@ -39,7 +53,9 @@ const std::int64_t* Value::get_int64() const noexcept { return std::get_if<std::
 const double* Value::get_float64() const noexcept { return std::get_if<double>(&storage_); }
 const bool* Value::get_boolean() const noexcept { return std::get_if<bool>(&storage_); }
 const std::string* Value::get_string() const noexcept { return std::get_if<std::string>(&storage_); }
+const std::shared_ptr<List>* Value::get_list() const noexcept { return std::get_if<std::shared_ptr<List>>(&storage_); }
 const std::shared_ptr<Function>* Value::get_function() const noexcept { return std::get_if<std::shared_ptr<Function>>(&storage_); }
+const BuiltinFunction* Value::get_builtin() const noexcept { return std::get_if<BuiltinFunction>(&storage_); }
 
 namespace {
 constexpr std::size_t max_call_depth = 128;
@@ -66,6 +82,12 @@ private:
                 emit(Op::MakeFunction, {}, n.text, 0, n.line, fn, n.column); emit(Op::Store, {}, n.text, 0, n.line, {}, n.column); break;
             }
             case NodeKind::Assign: expression(n.children.at(0)); emit(Op::Store, {}, n.text, 0, n.line, {}, n.column); break;
+            case NodeKind::IndexAssign:
+                expression(n.children.at(0));
+                expression(n.children.at(1));
+                expression(n.children.at(2));
+                emit(Op::IndexSet, {}, "", 0, n.line, {}, n.column);
+                break;
             case NodeKind::Expression: expression(n.children.at(0)); emit(Op::Pop, {}, "", 0, n.line, {}, n.column); break;
             case NodeKind::Return:
                 if (n.children.empty()) emit(Op::Constant, Value::null(), "", 0, n.line, {}, n.column); else expression(n.children.at(0));
@@ -127,6 +149,17 @@ private:
                 for (std::size_t i = 1; i < n.children.size(); ++i) expression(n.children[i]);
                 emit(Op::Call, {}, "", static_cast<int>(n.children.size()-1), n.line, {}, n.column);
                 break;
+            case NodeKind::List:
+                for (const Node& element : n.children) expression(element);
+                if (n.children.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                    throw std::runtime_error("list literal exceeds the VM bytecode limit");
+                emit(Op::MakeList, {}, "", static_cast<int>(n.children.size()), n.line, {}, n.column);
+                break;
+            case NodeKind::Index:
+                expression(n.children.at(0));
+                expression(n.children.at(1));
+                emit(Op::IndexGet, {}, "", 0, n.line, {}, n.column);
+                break;
             default: throw std::runtime_error("invalid expression node");
         }
     }
@@ -134,6 +167,21 @@ private:
 
 bool is_integer_like(const Value& value) {
     return value.type() == ValueType::Int64;
+}
+bool list_contains(const Value& value, const List* target,
+                   std::unordered_set<const List*>& visited) {
+    const auto* list = value.get_list();
+    if (!list || !*list) return false;
+    if (list->get() == target) return true;
+    if (!visited.insert(list->get()).second) return false;
+    for (const Value& element : (*list)->elements)
+        if (list_contains(element, target, visited)) return true;
+    return false;
+}
+void reject_cycle(const std::shared_ptr<List>& target, const Value& value) {
+    std::unordered_set<const List*> visited;
+    if (list_contains(value, target.get(), visited))
+        throw std::runtime_error("list mutation would create a reference cycle");
 }
 bool is_numeric(const Value& value) {
     return is_integer_like(value) || value.type() == ValueType::Float64;
@@ -260,7 +308,7 @@ std::int64_t integer_power(std::int64_t base, std::uint64_t exponent) {
     return result;
 }
 std::string op_name(Op op) {
-    switch(op) { case Op::Constant:return "CONST"; case Op::Load:return "LOAD"; case Op::Store:return "STORE"; case Op::Pop:return "POP"; case Op::Unary:return "UNARY"; case Op::Binary:return "BINARY"; case Op::ToBool:return "TO_BOOL"; case Op::JumpFalse:return "JUMP_IF_FALSE"; case Op::Jump:return "JUMP"; case Op::MakeFunction:return "MAKE_FUNCTION"; case Op::Call:return "CALL"; case Op::Return:return "RETURN"; case Op::Nop:return "NOP"; case Op::Trap:return "TRAP"; } return "?";
+    switch(op) { case Op::Constant:return "CONST"; case Op::Load:return "LOAD"; case Op::Store:return "STORE"; case Op::Pop:return "POP"; case Op::Unary:return "UNARY"; case Op::Binary:return "BINARY"; case Op::ToBool:return "TO_BOOL"; case Op::JumpFalse:return "JUMP_IF_FALSE"; case Op::Jump:return "JUMP"; case Op::MakeFunction:return "MAKE_FUNCTION"; case Op::Call:return "CALL"; case Op::MakeList:return "MAKE_LIST"; case Op::IndexGet:return "INDEX_GET"; case Op::IndexSet:return "INDEX_SET"; case Op::Return:return "RETURN"; case Op::Nop:return "NOP"; case Op::Trap:return "TRAP"; } return "?";
 }
 void validate_code(const Code& code) {
     for (const auto& ins : code.instructions) {
@@ -276,11 +324,15 @@ void validate_code(const Code& code) {
             case Op::Call:
                 if (ins.target < 0) invalid("invalid argument count in bytecode");
                 break;
+            case Op::MakeList:
+                if (ins.target < 0) invalid("invalid list element count in bytecode");
+                break;
             case Op::MakeFunction:
                 if (!ins.function_code) invalid("function has no bytecode");
                 break;
             case Op::Constant: case Op::Load: case Op::Store: case Op::Pop:
             case Op::Unary: case Op::Binary: case Op::ToBool: case Op::Return:
+            case Op::IndexGet: case Op::IndexSet:
             case Op::Nop: case Op::Trap:
                 break;
             default:
@@ -297,6 +349,10 @@ bool ValueOperations::truthy(const Value& value) {
         case ValueType::Int64: return *value.get_int64() != 0;
         case ValueType::Float64: return *value.get_float64() != 0.0;
         case ValueType::String: return !value.get_string()->empty();
+        case ValueType::List: {
+            const auto* list = value.get_list();
+            return list && *list && !(*list)->elements.empty();
+        }
         case ValueType::Function:
         case ValueType::BuiltinFunction: return true;
     }
@@ -313,30 +369,107 @@ bool ValueOperations::equal(const Value& left, const Value& right) {
         case ValueType::Float64: return *left.get_float64() == *right.get_float64();
         case ValueType::Boolean: return *left.get_boolean() == *right.get_boolean();
         case ValueType::String: return *left.get_string() == *right.get_string();
+        case ValueType::List: return *left.get_list() == *right.get_list();
         case ValueType::Function: return *left.get_function() == *right.get_function();
-        case ValueType::BuiltinFunction: return true;
+        case ValueType::BuiltinFunction:
+            return left.get_builtin()->kind == right.get_builtin()->kind;
     }
     return false;
 }
 
 std::string ValueOperations::display(const Value& value) {
-    switch (value.type()) {
-        case ValueType::Null: return "None";
-        case ValueType::Boolean: return *value.get_boolean() ? "True" : "False";
-        case ValueType::Int64: return std::to_string(*value.get_int64());
-        case ValueType::Float64: {
-            char buffer[128];
-            const auto result = std::to_chars(
-                buffer, buffer + sizeof(buffer), *value.get_float64(), std::chars_format::general);
-            if (result.ec != std::errc{})
-                throw std::runtime_error("failed to format Float64");
-            return std::string(buffer, result.ptr);
+    std::unordered_set<const List*> active;
+    std::function<std::string(const Value&)> render;
+    render = [&](const Value& current) -> std::string {
+        switch (current.type()) {
+            case ValueType::Null: return "None";
+            case ValueType::Boolean: return *current.get_boolean() ? "True" : "False";
+            case ValueType::Int64: return std::to_string(*current.get_int64());
+            case ValueType::Float64: {
+                char buffer[128];
+                const auto result = std::to_chars(
+                    buffer, buffer + sizeof(buffer), *current.get_float64(),
+                    std::chars_format::general);
+                if (result.ec != std::errc{})
+                    throw std::runtime_error("failed to format Float64");
+                return std::string(buffer, result.ptr);
+            }
+            case ValueType::String: return *current.get_string();
+            case ValueType::List: {
+                const auto* list = current.get_list();
+                if (!list || !*list) throw std::runtime_error("list value is invalid");
+                if (!active.insert(list->get()).second) return "[<cycle>]";
+                std::string result = "[";
+                for (std::size_t i = 0; i < (*list)->elements.size(); ++i) {
+                    if (i != 0) result += ", ";
+                    const Value& element = (*list)->elements[i];
+                    if (element.type() == ValueType::String) {
+                        std::ostringstream quoted;
+                        quoted << std::quoted(*element.get_string());
+                        result += quoted.str();
+                    } else {
+                        result += render(element);
+                    }
+                }
+                result += ']';
+                active.erase(list->get());
+                return result;
+            }
+            case ValueType::BuiltinFunction: {
+                switch (current.get_builtin()->kind) {
+                    case BuiltinKind::Print: return "<built-in print>";
+                    case BuiltinKind::Len: return "<built-in len>";
+                    case BuiltinKind::Append: return "<built-in append>";
+                }
+                return "<built-in>";
+            }
+            case ValueType::Function: return "<function>";
         }
-        case ValueType::String: return *value.get_string();
-        case ValueType::BuiltinFunction: return "<built-in print>";
-        case ValueType::Function: return "<function>";
-    }
-    return {};
+        return {};
+    };
+    return render(value);
+}
+
+Value ValueOperations::list_length(const Value& value) {
+    const auto* list = value.get_list();
+    if (!list || !*list) throw std::runtime_error("len() argument must be a list");
+    if ((*list)->elements.size() >
+        static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+        throw std::runtime_error("list length exceeds Int64 range");
+    return Value::int64(static_cast<std::int64_t>((*list)->elements.size()));
+}
+
+Value ValueOperations::list_get(const Value& value, const Value& index) {
+    const auto* list = value.get_list();
+    if (!list || !*list) throw std::runtime_error("indexing requires a list");
+    const auto* integer = index.get_int64();
+    if (!integer) throw std::runtime_error("list index must be Int64");
+    if (*integer < 0) throw std::runtime_error("negative list index is not supported");
+    const auto position = static_cast<std::uint64_t>(*integer);
+    if (position >= (*list)->elements.size())
+        throw std::runtime_error("list index out of range");
+    return (*list)->elements[static_cast<std::size_t>(position)];
+}
+
+void ValueOperations::list_set(const Value& value, const Value& index, Value item) {
+    const auto* list = value.get_list();
+    if (!list || !*list) throw std::runtime_error("index assignment requires a list");
+    const auto* integer = index.get_int64();
+    if (!integer) throw std::runtime_error("list index must be Int64");
+    if (*integer < 0) throw std::runtime_error("negative list index is not supported");
+    const auto position = static_cast<std::uint64_t>(*integer);
+    if (position >= (*list)->elements.size())
+        throw std::runtime_error("list index out of range");
+    reject_cycle(*list, item);
+    (*list)->elements[static_cast<std::size_t>(position)] = std::move(item);
+}
+
+Value ValueOperations::list_append(const Value& value, Value item) {
+    const auto* list = value.get_list();
+    if (!list || !*list) throw std::runtime_error("append() first argument must be a list");
+    reject_cycle(*list, item);
+    (*list)->elements.push_back(std::move(item));
+    return Value::null();
 }
 
 Value ValueOperations::unary(const std::string& op, const Value& operand) {
@@ -415,7 +548,7 @@ std::string disassemble(const Code& code) {
     std::ostringstream out; out << "ROLANGE-BYTECODE 1\n" << "code " << code.name << "\n";
     for (std::size_t i=0; i<code.instructions.size(); ++i) {
         const auto& ins=code.instructions[i]; out << std::setw(4) << i << "  " << std::left << std::setw(14) << op_name(ins.op) << std::right;
-        if (ins.op==Op::Constant) out << ValueOperations::display(ins.value); else if (ins.op==Op::Load || ins.op==Op::Store || ins.op==Op::Unary || ins.op==Op::Binary || ins.op==Op::MakeFunction) out << ins.text; else if (ins.op==Op::Jump || ins.op==Op::JumpFalse || ins.op==Op::Call) out << ins.target;
+        if (ins.op==Op::Constant) out << ValueOperations::display(ins.value); else if (ins.op==Op::Load || ins.op==Op::Store || ins.op==Op::Unary || ins.op==Op::Binary || ins.op==Op::MakeFunction) out << ins.text; else if (ins.op==Op::Jump || ins.op==Op::JumpFalse || ins.op==Op::Call || ins.op==Op::MakeList) out << ins.target;
         out << "  ; line " << ins.line << ":" << ins.column << '\n';
         if (ins.function_code) out << disassemble(*ins.function_code);
     }
@@ -437,6 +570,8 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
                     if (auto it=locals.find(ins.text); it!=locals.end()) stack.push_back(it->second);
                     else if (auto it=globals.find(ins.text); it!=globals.end()) stack.push_back(it->second);
                     else if (ins.text=="print") stack.push_back(Value::builtin_print());
+                    else if (ins.text=="len") stack.push_back(Value::builtin_len());
+                    else if (ins.text=="append") stack.push_back(Value::builtin_append());
                     else throw std::runtime_error("undefined name '"+ins.text+"'");
                     break;
                 case Op::Store: { Value v=pop(); if(module) globals[ins.text]=std::move(v); else locals[ins.text]=std::move(v); break; }
@@ -450,6 +585,25 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
                 case Op::Binary: {
                     Value right=pop(), left=pop();
                     stack.push_back(ValueOperations::binary(ins.text, left, right));
+                    break;
+                }
+                case Op::MakeList: {
+                    if (stack.size() < static_cast<std::size_t>(ins.target))
+                        throw std::runtime_error("bytecode stack underflow");
+                    std::vector<Value> elements(static_cast<std::size_t>(ins.target));
+                    for (int i = ins.target - 1; i >= 0; --i)
+                        elements[static_cast<std::size_t>(i)] = pop();
+                    stack.push_back(Value::list(std::move(elements)));
+                    break;
+                }
+                case Op::IndexGet: {
+                    Value index = pop(), list = pop();
+                    stack.push_back(ValueOperations::list_get(list, index));
+                    break;
+                }
+                case Op::IndexSet: {
+                    Value item = pop(), index = pop(), list = pop();
+                    ValueOperations::list_set(list, index, std::move(item));
                     break;
                 }
                 case Op::JumpFalse:
@@ -467,10 +621,25 @@ Value VM::execute(const Code& code, std::unordered_map<std::string, Value>& glob
                     for(int i=ins.target-1;i>=0;--i) args[static_cast<std::size_t>(i)]=pop();
                     Value callee=pop();
                     if(callee.type() == ValueType::BuiltinFunction) {
-                        std::string line; for(std::size_t i=0;i<args.size();++i) { if(i) line+=' '; line+=ValueOperations::display(args[i]); }
-                        if(show_output_) std::cout << line << '\n';
-                        output_.push_back(line);
-                        stack.push_back(Value::null());
+                        switch (callee.get_builtin()->kind) {
+                            case BuiltinKind::Print: {
+                                std::string line; for(std::size_t i=0;i<args.size();++i) { if(i) line+=' '; line+=ValueOperations::display(args[i]); }
+                                if(show_output_) std::cout << line << '\n';
+                                output_.push_back(line);
+                                stack.push_back(Value::null());
+                                break;
+                            }
+                            case BuiltinKind::Len:
+                                if (args.size() != 1)
+                                    throw std::runtime_error("len() takes 1 argument, got " + std::to_string(args.size()));
+                                stack.push_back(ValueOperations::list_length(args[0]));
+                                break;
+                            case BuiltinKind::Append:
+                                if (args.size() != 2)
+                                    throw std::runtime_error("append() takes 2 arguments, got " + std::to_string(args.size()));
+                                stack.push_back(ValueOperations::list_append(args[0], args[1]));
+                                break;
+                        }
                     } else if(callee.type() == ValueType::Function) {
                         const auto& fn = *callee.get_function();
                         if(!fn || !fn->code) throw std::runtime_error("function has no bytecode");

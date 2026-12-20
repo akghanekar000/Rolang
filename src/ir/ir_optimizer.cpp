@@ -54,6 +54,7 @@ std::optional<ConstantValue> ir_constant(const rolang::Value& value) {
             return ConstantValue{*value.get_boolean()};
         case rolang::ValueType::String:
             return ConstantValue{*value.get_string()};
+        case rolang::ValueType::List:
         case rolang::ValueType::Function:
         case rolang::ValueType::BuiltinFunction:
             return std::nullopt;
@@ -117,7 +118,8 @@ bool fold_function(Function& function, std::size_t& rewrites) {
             const auto result = std::visit(
                 [](const auto& item) -> std::optional<Value> {
                     using T = std::decay_t<decltype(item)>;
-                    if constexpr (std::is_same_v<T, StoreVariable>)
+                    if constexpr (std::is_same_v<T, StoreVariable> ||
+                                  std::is_same_v<T, IndexSet>)
                         return std::nullopt;
                     else
                         return item.result;
@@ -277,7 +279,8 @@ VariableState transfer_block(
         const auto result = std::visit(
             [](const auto& data) -> std::optional<Value> {
                 using T = std::decay_t<decltype(data)>;
-                if constexpr (std::is_same_v<T, StoreVariable>)
+                if constexpr (std::is_same_v<T, StoreVariable> ||
+                              std::is_same_v<T, IndexSet>)
                     return std::nullopt;
                 else
                     return data.result;
@@ -571,6 +574,15 @@ bool eliminate_dead_code(Function& function, std::size_t& rewrites) {
                     } else if constexpr (std::is_same_v<T, Call>) {
                         count_use(data.callee);
                         for (Value argument : data.arguments) count_use(argument);
+                    } else if constexpr (std::is_same_v<T, MakeList>) {
+                        for (Value element : data.elements) count_use(element);
+                    } else if constexpr (std::is_same_v<T, IndexGet>) {
+                        count_use(data.list);
+                        count_use(data.index);
+                    } else if constexpr (std::is_same_v<T, IndexSet>) {
+                        count_use(data.list);
+                        count_use(data.index);
+                        count_use(data.source);
                     } else if constexpr (std::is_same_v<T, Phi>) {
                         for (const auto& incoming : data.incoming)
                             count_use(incoming.second);
@@ -595,7 +607,8 @@ bool eliminate_dead_code(Function& function, std::size_t& rewrites) {
                 const auto result = std::visit(
                     [](const auto& data) -> std::optional<Value> {
                         using T = std::decay_t<decltype(data)>;
-                        if constexpr (std::is_same_v<T, StoreVariable>)
+                        if constexpr (std::is_same_v<T, StoreVariable> ||
+                                      std::is_same_v<T, IndexSet>)
                             return std::nullopt;
                         else
                             return data.result;
@@ -725,7 +738,8 @@ std::unordered_map<TemporaryId, SsaDefinition> ssa_definitions(
             const auto result = std::visit(
                 [](const auto& data) -> std::optional<Value> {
                     using T = std::decay_t<decltype(data)>;
-                    if constexpr (std::is_same_v<T, StoreVariable>)
+                    if constexpr (std::is_same_v<T, StoreVariable> ||
+                                  std::is_same_v<T, IndexSet>)
                         return std::nullopt;
                     else
                         return data.result;
@@ -830,6 +844,15 @@ void replace_value_uses(Function& function, Value from, Value to) {
                 } else if constexpr (std::is_same_v<T, Call>) {
                     replace(data.callee);
                     for (Value& argument : data.arguments) replace(argument);
+                } else if constexpr (std::is_same_v<T, MakeList>) {
+                    for (Value& element : data.elements) replace(element);
+                } else if constexpr (std::is_same_v<T, IndexGet>) {
+                    replace(data.list);
+                    replace(data.index);
+                } else if constexpr (std::is_same_v<T, IndexSet>) {
+                    replace(data.list);
+                    replace(data.index);
+                    replace(data.source);
                 } else if constexpr (std::is_same_v<T, Phi>) {
                     for (auto& incoming : data.incoming) replace(incoming.second);
                 }

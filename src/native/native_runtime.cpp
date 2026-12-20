@@ -139,6 +139,8 @@ void from_value(NativeValue* result, const rolang::Value& value) {
             result->payload = reinterpret_cast<std::uintptr_t>(string);
             return;
         }
+        case rolang::ValueType::List:
+            throw std::runtime_error("native operation unexpectedly produced a list");
         case rolang::ValueType::Function:
             throw std::runtime_error(
                 "native operation unexpectedly produced a function");

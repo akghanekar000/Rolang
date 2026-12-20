@@ -34,6 +34,17 @@ mixed relational comparisons remain exact. Boolean is non-numeric, and
 equality requires matching types. Float64 values must be finite and display
 using deterministic shortest round-trip formatting.
 
+## Phase 6A list behavior
+
+The current C++ implementation uses mutable, shared-identity lists with
+Int64-only nonnegative indices. Negative and out-of-range indices fail;
+`len` returns Int64 and `append` returns `None`. Empty lists are falsey.
+List equality is identity equality, including when lists are nested. To avoid
+reference-count cycles, mutation that would create a list cycle fails. These
+rules are specified and tested in [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md); they
+are current implementation semantics, not an assertion that all remaining
+Version 1 decisions are approved.
+
 ## Numeric V1 review
 
 The table records approved rules alongside observed behavior.

@@ -173,6 +173,22 @@ private:
                 emit(rolang::Op::Call, {}, {},
                      static_cast<int>(data.arguments.size()), instruction.source);
                 store(data.result, instruction.source);
+            } else if constexpr (std::is_same_v<T, MakeList>) {
+                for (Value element : data.elements) load(element, instruction.source);
+                emit(rolang::Op::MakeList, {}, {},
+                     bytecode_integer(data.elements.size(), "list element count"),
+                     instruction.source);
+                store(data.result, instruction.source);
+            } else if constexpr (std::is_same_v<T, IndexGet>) {
+                load(data.list, instruction.source);
+                load(data.index, instruction.source);
+                emit(rolang::Op::IndexGet, {}, {}, 0, instruction.source);
+                store(data.result, instruction.source);
+            } else if constexpr (std::is_same_v<T, IndexSet>) {
+                load(data.list, instruction.source);
+                load(data.index, instruction.source);
+                load(data.source, instruction.source);
+                emit(rolang::Op::IndexSet, {}, {}, 0, instruction.source);
             } else if constexpr (std::is_same_v<T, MakeFunction>) {
                 if (data.function >= functions_.size() ||
                     !functions_[data.function])

@@ -18,7 +18,7 @@ struct Token {
     bool integer_literal = false;
 };
 
-enum class NodeKind { Program, Block, Function, If, While, Return, Pass, Assign, Expression, Literal, Name, Unary, Binary, Call };
+enum class NodeKind { Program, Block, Function, If, While, Return, Pass, Assign, IndexAssign, Expression, Literal, Name, List, Index, Unary, Binary, Call };
 struct Node {
     NodeKind kind;
     int line;

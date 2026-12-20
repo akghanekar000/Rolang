@@ -18,6 +18,7 @@ ValueType value_type(semantics::TypeKind type) {
         case semantics::TypeKind::Int64: return ValueType::Int64;
         case semantics::TypeKind::Float64: return ValueType::Float64;
         case semantics::TypeKind::String: return ValueType::String;
+        case semantics::TypeKind::List: return ValueType::List;
         case semantics::TypeKind::Function: return ValueType::Function;
         case semantics::TypeKind::Error: break;
     }
@@ -31,6 +32,7 @@ const char* value_type_name(ValueType type) {
         case ValueType::Float64: return "f64";
         case ValueType::Boolean: return "bool";
         case ValueType::String: return "string";
+        case ValueType::List: return "list";
         case ValueType::Null: return "null";
         case ValueType::Function: return "function";
     }
@@ -232,6 +234,14 @@ void FunctionBuilder::lower_statement(const Node& node) {
             emit(StoreVariable{node.text, source}, location(node));
             return;
         }
+        case NodeKind::IndexAssign: {
+            require_children(node, 3, 3, "indexed assignment");
+            Value list = lower_expression(node.children[0]);
+            Value index = lower_expression(node.children[1]);
+            Value source = lower_expression(node.children[2]);
+            emit(IndexSet{list, index, source}, location(node));
+            return;
+        }
         case NodeKind::Expression:
             require_children(node, 1, 1, "expression statement");
             (void)lower_expression(node.children.front());
@@ -369,6 +379,23 @@ Value FunctionBuilder::lower_expression(const Node& node) {
             emit(Call{result, callee, std::move(arguments)}, location(node));
             return result;
         }
+        case NodeKind::List: {
+            std::vector<Value> elements;
+            elements.reserve(node.children.size());
+            for (const Node& element : node.children)
+                elements.push_back(lower_expression(element));
+            Value result = new_value(ValueType::List);
+            emit(MakeList{result, std::move(elements)}, location(node));
+            return result;
+        }
+        case NodeKind::Index: {
+            require_children(node, 2, 2, "index expression");
+            Value list = lower_expression(node.children[0]);
+            Value index = lower_expression(node.children[1]);
+            Value result = new_value(ValueType::Dynamic);
+            emit(IndexGet{result, list, index}, location(node));
+            return result;
+        }
         default:
             throw std::runtime_error("unsupported expression node in IR lowering");
     }
@@ -461,6 +488,28 @@ std::string format(const Module& module) {
                             print_value(out, data.arguments[i]);
                         }
                         out << ')';
+                    } else if constexpr (std::is_same_v<T, MakeList>) {
+                        print_value(out, data.result);
+                        out << " = make_list [";
+                        for (std::size_t i = 0; i < data.elements.size(); ++i) {
+                            if (i != 0) out << ", ";
+                            print_value(out, data.elements[i]);
+                        }
+                        out << ']';
+                    } else if constexpr (std::is_same_v<T, IndexGet>) {
+                        print_value(out, data.result);
+                        out << " = index ";
+                        print_value(out, data.list);
+                        out << '[';
+                        print_value(out, data.index);
+                        out << ']';
+                    } else if constexpr (std::is_same_v<T, IndexSet>) {
+                        out << "index_store ";
+                        print_value(out, data.list);
+                        out << '[';
+                        print_value(out, data.index);
+                        out << "] = ";
+                        print_value(out, data.source);
                     } else if constexpr (std::is_same_v<T, MakeFunction>) {
                         print_value(out, data.result);
                         const Function& target = module.functions.at(data.function);

@@ -13,7 +13,7 @@
 namespace rolang {
 namespace {
 const std::unordered_set<std::string> keywords = {"def", "return", "if", "else", "while", "pass", "and", "or", "not", "True", "False", "None"};
-const std::vector<std::string> operators = {"**", "//", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", ",", ":"};
+const std::vector<std::string> operators = {"**", "//", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", ",", ":"};
 
 bool starts(const std::string& s, std::size_t at, const std::string& value) { return s.compare(at, value.size(), value) == 0; }
 std::string location(int line, int column) { return std::to_string(line) + ":" + std::to_string(column); }
@@ -111,7 +111,19 @@ private:
             Node n{NodeKind::Assign, start.line}; n.column = start.column; n.text = take().text; take(); n.children.push_back(expression());
             expect(TokenKind::Newline, "end of line"); return n;
         }
-        Node n{NodeKind::Expression, start.line}; n.column = start.column; n.children.push_back(expression());
+        Node value = expression();
+        if (match_text("=")) {
+            if (value.kind != NodeKind::Index)
+                throw std::runtime_error(location(start.line, start.column) +
+                                         ": assignment target must be a name or list index");
+            Node n{NodeKind::IndexAssign, start.line};
+            n.line = value.line;
+            n.column = value.column;
+            n.children = {std::move(value.children[0]), std::move(value.children[1]), expression()};
+            expect(TokenKind::Newline, "end of line");
+            return n;
+        }
+        Node n{NodeKind::Expression, start.line}; n.column = start.column; n.children.push_back(std::move(value));
         expect(TokenKind::Newline, "end of line"); return n;
     }
     int precedence(const Token& t) const {
@@ -151,6 +163,17 @@ private:
             }
         }
         else if (t.text == "(") { left = expression(); expect_text(")"); }
+        else if (t.text == "[") {
+            left.kind = NodeKind::List;
+            if (peek().text != "]") {
+                while (true) {
+                    left.children.push_back(expression());
+                    if (!match_text(",")) break;
+                    if (peek().text == "]") break;
+                }
+            }
+            expect_text("]");
+        }
         else throw std::runtime_error(location(t.line, t.column) + ": expected expression, got '" + t.text + "'");
         while (true) {
             if (peek().text == "(" && 9 >= min_precedence) {
@@ -163,6 +186,16 @@ private:
                     }
                 }
                 expect_text(")"); left = std::move(n); continue;
+            }
+            if (peek().text == "[" && 9 >= min_precedence) {
+                Token index = take();
+                Node n{NodeKind::Index, index.line};
+                n.column = index.column;
+                n.children.push_back(std::move(left));
+                n.children.push_back(expression());
+                expect_text("]");
+                left = std::move(n);
+                continue;
             }
             int p = precedence(peek()); if (p < min_precedence) break;
             Token op = take(); Node n{NodeKind::Binary, op.line}; n.column = op.column; n.text = op.text;
@@ -186,14 +219,14 @@ void ast_print(const Node& n, std::ostringstream& out, int depth) {
 std::vector<Token> tokenize(const std::string& source) {
     std::vector<Token> out;
     std::vector<int> indents{0};
-    std::vector<Token> open_parens;
+    std::vector<Token> open_delimiters;
     int line_no = 0;
     std::istringstream input(source); std::string line;
     while (std::getline(input, line)) {
         ++line_no;
         std::size_t first = line.find_first_not_of(" \t");
         if (first == std::string::npos || line[first] == '#') continue;
-        if (open_parens.empty()) {
+        if (open_delimiters.empty()) {
             for (std::size_t j = 0; j < first; ++j) {
                 if (line[j] == '\t')
                     throw std::runtime_error(location(line_no, static_cast<int>(j) + 1) + ": tabs are not allowed in indentation");
@@ -205,7 +238,7 @@ std::vector<Token> tokenize(const std::string& source) {
                 if (indent != indents.back()) throw std::runtime_error(location(line_no, static_cast<int>(first)+1) + ": inconsistent indentation");
             }
         }
-        std::size_t i = open_parens.empty() ? first : 0;
+        std::size_t i = open_delimiters.empty() ? first : 0;
         while (i < line.size()) {
             unsigned char ch = static_cast<unsigned char>(line[i]);
             if (std::isspace(ch)) { ++i; continue; }
@@ -274,21 +307,28 @@ std::vector<Token> tokenize(const std::string& source) {
             bool found = false;
             for (const auto& op : operators) if (starts(line, i, op)) {
                 out.push_back({TokenKind::Operator, op, 0, line_no, col});
-                if (op == "(") open_parens.push_back({TokenKind::Operator, op, 0, line_no, col});
-                else if (op == ")") {
-                    if (open_parens.empty())
-                        throw std::runtime_error(location(line_no, col) + ": unmatched ')'");
-                    open_parens.pop_back();
+                if (op == "(" || op == "[")
+                    open_delimiters.push_back({TokenKind::Operator, op, 0, line_no, col});
+                else if (op == ")" || op == "]") {
+                    if (open_delimiters.empty())
+                        throw std::runtime_error(location(line_no, col) +
+                                                 ": unmatched '" + op + "'");
+                    const std::string expected = op == ")" ? "(" : "[";
+                    if (open_delimiters.back().text != expected)
+                        throw std::runtime_error(location(line_no, col) +
+                                                 ": mismatched closing delimiter '" + op + "'");
+                    open_delimiters.pop_back();
                 }
                 i += op.size(); found = true; break;
             }
             if (!found) throw std::runtime_error(location(line_no, col) + ": unexpected character '" + line[i] + "'");
         }
-        if (open_parens.empty()) out.push_back({TokenKind::Newline, "<newline>", 0, line_no, static_cast<int>(line.size()+1)});
+        if (open_delimiters.empty()) out.push_back({TokenKind::Newline, "<newline>", 0, line_no, static_cast<int>(line.size()+1)});
     }
-    if (!open_parens.empty()) {
-        const Token& open = open_parens.back();
-        throw std::runtime_error(location(open.line, open.column) + ": unclosed '('");
+    if (!open_delimiters.empty()) {
+        const Token& open = open_delimiters.back();
+        throw std::runtime_error(location(open.line, open.column) +
+                                 (open.text == "(" ? ": unclosed '('" : ": unclosed '['"));
     }
     if (out.empty() || out.back().kind != TokenKind::Newline) out.push_back({TokenKind::Newline, "<newline>", 0, line_no ? line_no : 1, 1});
     while (indents.size() > 1) { indents.pop_back(); out.push_back({TokenKind::Dedent, "<dedent>", 0, line_no+1, 1}); }
@@ -300,7 +340,7 @@ std::string token_kind_name(TokenKind k) {
     switch(k) { case TokenKind::Name:return "NAME"; case TokenKind::Number:return "NUMBER"; case TokenKind::String:return "STRING"; case TokenKind::Keyword:return "KEYWORD"; case TokenKind::Operator:return "OP"; case TokenKind::Newline:return "NEWLINE"; case TokenKind::Indent:return "INDENT"; case TokenKind::Dedent:return "DEDENT"; case TokenKind::End:return "EOF"; } return "?";
 }
 std::string node_kind_name(NodeKind k) {
-    switch(k) { case NodeKind::Program:return "Program"; case NodeKind::Block:return "Block"; case NodeKind::Function:return "Function"; case NodeKind::If:return "If"; case NodeKind::While:return "While"; case NodeKind::Return:return "Return"; case NodeKind::Pass:return "Pass"; case NodeKind::Assign:return "Assign"; case NodeKind::Expression:return "Expression"; case NodeKind::Literal:return "Literal"; case NodeKind::Name:return "Name"; case NodeKind::Unary:return "Unary"; case NodeKind::Binary:return "Binary"; case NodeKind::Call:return "Call"; } return "?";
+    switch(k) { case NodeKind::Program:return "Program"; case NodeKind::Block:return "Block"; case NodeKind::Function:return "Function"; case NodeKind::If:return "If"; case NodeKind::While:return "While"; case NodeKind::Return:return "Return"; case NodeKind::Pass:return "Pass"; case NodeKind::Assign:return "Assign"; case NodeKind::IndexAssign:return "IndexAssign"; case NodeKind::Expression:return "Expression"; case NodeKind::Literal:return "Literal"; case NodeKind::Name:return "Name"; case NodeKind::List:return "List"; case NodeKind::Index:return "Index"; case NodeKind::Unary:return "Unary"; case NodeKind::Binary:return "Binary"; case NodeKind::Call:return "Call"; } return "?";
 }
 std::string ast_to_string(const Node& node) { std::ostringstream out; ast_print(node, out, 0); return out.str(); }
 } // namespace rolang

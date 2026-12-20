@@ -21,6 +21,7 @@ bool valid_type(ValueType type) {
         case ValueType::Float64:
         case ValueType::Boolean:
         case ValueType::String:
+        case ValueType::List:
         case ValueType::Null:
         case ValueType::Function:
             return true;
@@ -78,6 +79,8 @@ private:
             using T = std::decay_t<decltype(instruction)>;
             if constexpr (std::is_same_v<T, StoreVariable>) {
                 return std::nullopt;
+            } else if constexpr (std::is_same_v<T, IndexSet>) {
+                return std::nullopt;
             } else {
                 return instruction.result;
             }
@@ -99,6 +102,15 @@ private:
             } else if constexpr (std::is_same_v<T, Call>) {
                 use(instruction.callee);
                 for (Value argument : instruction.arguments) use(argument);
+            } else if constexpr (std::is_same_v<T, MakeList>) {
+                for (Value element : instruction.elements) use(element);
+            } else if constexpr (std::is_same_v<T, IndexGet>) {
+                use(instruction.list);
+                use(instruction.index);
+            } else if constexpr (std::is_same_v<T, IndexSet>) {
+                use(instruction.list);
+                use(instruction.index);
+                use(instruction.source);
             }
         }, data);
     }
@@ -480,6 +492,16 @@ private:
             } else if constexpr (std::is_same_v<T, Call>) {
                 verify_call(function, block.id, index, data, loaded_functions,
                             loaded_names, local_names);
+            } else if constexpr (std::is_same_v<T, MakeList>) {
+                if (data.result.type != ValueType::List)
+                    report(function, block.id, index, data.result.id,
+                           "make_list result must have List type");
+            } else if constexpr (std::is_same_v<T, IndexGet>) {
+                if (data.result.type != ValueType::Dynamic)
+                    report(function, block.id, index, data.result.id,
+                           "index result must have Dynamic type");
+            } else if constexpr (std::is_same_v<T, IndexSet>) {
+                return;
             } else if constexpr (std::is_same_v<T, MakeFunction>) {
                 if (data.result.type != ValueType::Function)
                     report(function, block.id, index, data.result.id,
@@ -498,6 +520,7 @@ private:
             } else if constexpr (std::is_same_v<T, Phi>) {
                 verify_phi(function, block.id, index, data, pred, definitions, dom);
             }
+
         }, instruction.data);
     }
 
@@ -674,13 +697,23 @@ private:
         }
 
         const auto name = loaded_names.find(call.callee.id);
-        if (name != loaded_names.end() && name->second == "print" &&
-            local_names.count("print") == 0 &&
-            module_functions_.count("print") == 0 &&
-            ambiguous_module_functions_.count("print") == 0 &&
-            call.result.type != ValueType::Null) {
+        if (name == loaded_names.end()) return;
+        const std::string& builtin = name->second;
+        if (local_names.count(builtin) != 0 ||
+            module_functions_.count(builtin) != 0 ||
+            ambiguous_module_functions_.count(builtin) != 0)
+            return;
+        if (builtin == "print" && call.result.type != ValueType::Null) {
             report(function, block, index, call.result.id,
                    "built-in print call result must have Null type");
+        } else if (builtin == "len") {
+            if (call.result.type != ValueType::Int64)
+                report(function, block, index, call.result.id,
+                       "built-in len call result must have Int64 type");
+        } else if (builtin == "append") {
+            if (call.result.type != ValueType::Null)
+                report(function, block, index, call.result.id,
+                       "built-in append call result must have Null type");
         }
     }
 

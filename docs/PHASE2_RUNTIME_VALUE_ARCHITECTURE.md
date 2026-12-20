@@ -7,6 +7,22 @@ documented in [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) and
 [SEMANTICS_DECISIONS.md](SEMANTICS_DECISIONS.md); other open decisions remain
 tracked in the register.
 
+## Phase 6A implementation update
+
+The current runtime extends the historical Phase 2 scalar model with
+`std::shared_ptr<List>` values. A `List` owns `std::vector<Value>`, so copies
+of a Rolang list value preserve shared mutable identity while scalar values
+retain ordinary value semantics. List append and indexed mutation reject
+direct or indirect cycles so reference-counted ownership remains reclaimable.
+`len`, `append`, list truthiness, identity equality, display, and index
+operations are implemented in `ValueOperations`. The active C++ semantic and
+IR types include List; the AST VM, direct IR interpreter, and IR-to-bytecode VM
+support list instructions. The native backend rejects them explicitly rather
+than falling back. See [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) for the contract.
+
+The Phase 2A analysis below is a historical baseline, not a description of
+the current numeric, string, or list implementation.
+
 ## 1. Current implementation analysis
 
 The Makefile builds the C++17 implementation in `src/frontend.cpp`,

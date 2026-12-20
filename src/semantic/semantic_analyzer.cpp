@@ -60,6 +60,13 @@ void validate_statement(const Node& node) {
                 malformed("assignment must have a name and exactly one value");
             validate_expression(node.children[0]);
             return;
+        case NodeKind::IndexAssign:
+            if (node.children.size() != 3)
+                malformed("indexed assignment must have a list, index, and value");
+            validate_expression(node.children[0]);
+            validate_expression(node.children[1]);
+            validate_expression(node.children[2]);
+            return;
         case NodeKind::Expression:
             if (node.children.size() != 1) malformed("expression statement must have one child");
             validate_expression(node.children[0]);
@@ -99,6 +106,15 @@ void validate_expression(const Node& node) {
             if (node.children.empty()) malformed("call must have a callee");
             for (const Node& child : node.children) validate_expression(child);
             return;
+        case NodeKind::List:
+            for (const Node& child : node.children) validate_expression(child);
+            return;
+        case NodeKind::Index:
+            if (node.children.size() != 2)
+                malformed("index expression must have a list and index");
+            validate_expression(node.children[0]);
+            validate_expression(node.children[1]);
+            return;
         default:
             malformed("non-expression node in expression position");
     }
@@ -126,14 +142,9 @@ class AnalysisContext {
 public:
     explicit AnalysisContext(const AnalysisOptions& options)
         : source_name_(options.source_name), scopes_(symbols_), checker_(diagnostics_, source_name_) {
-        Symbol builtin;
-        builtin.name = "print";
-        builtin.kind = SymbolKind::Builtin;
-        builtin.owner = scopes_.builtin_scope();
-        builtin.declaration = {source_name_, 1, 1};
-        builtin.type.kind = TypeKind::Function;
-        builtin.signature = FunctionSignature{{}, true};
-        symbols_.insert(std::move(builtin));
+        add_builtin("print", {}, true);
+        add_builtin("len", {"value"}, false);
+        add_builtin("append", {"list", "value"}, false);
     }
 
     AnalysisResult analyze(const Node& root) {
@@ -152,6 +163,18 @@ public:
     }
 
 private:
+    void add_builtin(const std::string& name, std::vector<std::string> parameters,
+                     bool variadic) {
+        Symbol builtin;
+        builtin.name = name;
+        builtin.kind = SymbolKind::Builtin;
+        builtin.owner = scopes_.builtin_scope();
+        builtin.declaration = {source_name_, 1, 1};
+        builtin.type.kind = TypeKind::Function;
+        builtin.signature = FunctionSignature{std::move(parameters), variadic};
+        symbols_.insert(std::move(builtin));
+    }
+
     std::string source_name_;
     SymbolTable symbols_;
     ScopeManager scopes_;
@@ -310,6 +333,11 @@ private:
                 known_functions_[scopes_.current_scope()].erase(statement.text);
                 break;
             }
+            case NodeKind::IndexAssign:
+                (void)analyze_expression(statement.children[0]);
+                (void)analyze_expression(statement.children[1]);
+                (void)analyze_expression(statement.children[2]);
+                break;
             case NodeKind::Expression:
                 (void)analyze_expression(statement.children[0]);
                 break;
@@ -390,6 +418,16 @@ private:
             case NodeKind::Call:
                 result = analyze_call(expression);
                 break;
+            case NodeKind::List:
+                for (const Node& element : expression.children)
+                    (void)analyze_expression(element);
+                result = {TypeKind::List, {}};
+                break;
+            case NodeKind::Index:
+                (void)analyze_expression(expression.children[0]);
+                (void)analyze_expression(expression.children[1]);
+                result = {TypeKind::Dynamic, {}};
+                break;
             default:
                 malformed("non-expression node during analysis");
         }
@@ -444,7 +482,12 @@ private:
 
         const Symbol* symbol = symbols_.get(*callee.function_symbol);
         if (!symbol) throw std::logic_error("call target symbol ID is invalid");
-        if (symbol->kind == SymbolKind::Builtin) return {TypeKind::None, {}};
+        if (symbol->kind == SymbolKind::Builtin) {
+            if (!symbol->signature)
+                throw std::logic_error("builtin has no signature");
+            if (symbol->name == "len") return {TypeKind::Int64, {}};
+            return {TypeKind::None, {}};
+        }
 
         const ScopeId current = scopes_.current_scope();
         auto known_scope = known_functions_.find(current);

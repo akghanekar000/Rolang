@@ -22,8 +22,12 @@ struct Callable {
 };
 
 struct BuiltinPrint {};
+struct BuiltinLen {};
+struct BuiltinAppend {};
 using RuntimeValue = std::variant<std::monostate, std::int64_t, double, bool,
-                                  std::string, std::shared_ptr<Callable>, BuiltinPrint>;
+                                  std::string, std::shared_ptr<List>,
+                                  std::shared_ptr<Callable>, BuiltinPrint,
+                                  BuiltinLen, BuiltinAppend>;
 using VariableStorage = std::unordered_map<std::string, RuntimeValue>;
 using TemporaryStorage = std::unordered_map<TemporaryId, RuntimeValue>;
 
@@ -52,11 +56,17 @@ struct Interpreter::Impl {
                 return rolang::Value::boolean(item);
             } else if constexpr (std::is_same_v<T, std::string>) {
                 return rolang::Value::string(item);
+            } else if constexpr (std::is_same_v<T, std::shared_ptr<List>>) {
+                return rolang::Value::list(item);
             } else if constexpr (std::is_same_v<T, std::shared_ptr<Callable>>) {
                 if (!item) throw std::runtime_error("function value is invalid");
                 return rolang::Value::function(item->operation_identity);
-            } else {
+            } else if constexpr (std::is_same_v<T, BuiltinPrint>) {
                 return rolang::Value::builtin_print();
+            } else if constexpr (std::is_same_v<T, BuiltinLen>) {
+                return rolang::Value::builtin_len();
+            } else {
+                return rolang::Value::builtin_append();
             }
         }, value);
     }
@@ -73,9 +83,17 @@ struct Interpreter::Impl {
                 return *value.get_boolean();
             case rolang::ValueType::String:
                 return *value.get_string();
+            case rolang::ValueType::List:
+                return *value.get_list();
             case rolang::ValueType::Function:
-            case rolang::ValueType::BuiltinFunction:
                 throw std::runtime_error("runtime operation returned an unsupported callable value");
+            case rolang::ValueType::BuiltinFunction:
+                switch (value.get_builtin()->kind) {
+                    case rolang::BuiltinKind::Print: return BuiltinPrint{};
+                    case rolang::BuiltinKind::Len: return BuiltinLen{};
+                    case rolang::BuiltinKind::Append: return BuiltinAppend{};
+                }
+                throw std::runtime_error("runtime operation returned an unknown builtin");
         }
         throw std::runtime_error("runtime operation returned an unknown value type");
     }
@@ -242,6 +260,10 @@ struct Interpreter::Impl {
                     write_temporary(temporaries, data.result, global->second);
                 } else if (data.name == "print") {
                     write_temporary(temporaries, data.result, BuiltinPrint{});
+                } else if (data.name == "len") {
+                    write_temporary(temporaries, data.result, BuiltinLen{});
+                } else if (data.name == "append") {
+                    write_temporary(temporaries, data.result, BuiltinAppend{});
                 } else {
                     throw std::runtime_error("undefined name '" + data.name + "'");
                 }
@@ -274,6 +296,21 @@ struct Interpreter::Impl {
                     if (options.show_output) std::cout << line << '\n';
                     printed_output.push_back(std::move(line));
                     write_temporary(temporaries, data.result, std::monostate{});
+                } else if (std::holds_alternative<BuiltinLen>(callee)) {
+                    if (arguments.size() != 1)
+                        throw std::runtime_error("len() takes 1 argument, got " +
+                                                 std::to_string(arguments.size()));
+                    write_temporary(temporaries, data.result,
+                                    from_backend(rolang::ValueOperations::list_length(
+                                        to_backend(arguments[0]))));
+                } else if (std::holds_alternative<BuiltinAppend>(callee)) {
+                    if (arguments.size() != 2)
+                        throw std::runtime_error("append() takes 2 arguments, got " +
+                                                 std::to_string(arguments.size()));
+                    write_temporary(temporaries, data.result,
+                                    from_backend(rolang::ValueOperations::list_append(
+                                        to_backend(arguments[0]),
+                                        to_backend(arguments[1]))));
                 } else if (const auto* target =
                                std::get_if<std::shared_ptr<Callable>>(&callee)) {
                     if (!*target) throw std::runtime_error("function value is invalid");
@@ -292,6 +329,23 @@ struct Interpreter::Impl {
                     throw std::runtime_error("cannot create a callable for the module entry");
                 write_temporary(temporaries, data.result,
                                 std::make_shared<Callable>(data.function));
+            } else if constexpr (std::is_same_v<T, MakeList>) {
+                std::vector<rolang::Value> elements;
+                elements.reserve(data.elements.size());
+                for (Value element : data.elements)
+                    elements.push_back(to_backend(read_temporary(temporaries, element)));
+                write_temporary(temporaries, data.result,
+                                from_backend(rolang::Value::list(std::move(elements))));
+            } else if constexpr (std::is_same_v<T, IndexGet>) {
+                write_temporary(temporaries, data.result,
+                                from_backend(rolang::ValueOperations::list_get(
+                                    to_backend(read_temporary(temporaries, data.list)),
+                                    to_backend(read_temporary(temporaries, data.index)))));
+            } else if constexpr (std::is_same_v<T, IndexSet>) {
+                rolang::ValueOperations::list_set(
+                    to_backend(read_temporary(temporaries, data.list)),
+                    to_backend(read_temporary(temporaries, data.index)),
+                    to_backend(read_temporary(temporaries, data.source)));
             } else if constexpr (std::is_same_v<T, Truthiness>) {
                 write_temporary(temporaries, data.result,
                                 rolang::ValueOperations::truthy(

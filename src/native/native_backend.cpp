@@ -181,7 +181,31 @@ private:
         std::set<std::string> local_names(function_.parameters.begin(),
                                           function_.parameters.end());
         std::set<std::pair<BlockId, BlockId>> phi_edges;
+        std::unordered_map<TemporaryId, std::string> loaded_names;
         std::size_t call_index = 0;
+
+        for (const ir::BasicBlock& block : function_.blocks) {
+            for (const ir::Instruction& instruction : block.instructions) {
+                if (const auto* load = std::get_if<ir::LoadVariable>(&instruction.data))
+                    loaded_names[load->result.id] = load->name;
+                if (!function_.module_entry) {
+                    if (const auto* store =
+                            std::get_if<ir::StoreVariable>(&instruction.data))
+                        local_names.insert(store->name);
+                }
+            }
+        }
+        for (const ir::BasicBlock& block : function_.blocks) {
+            for (const ir::Instruction& instruction : block.instructions) {
+                const auto* load = std::get_if<ir::LoadVariable>(&instruction.data);
+                if (!load || (load->name != "len" && load->name != "append"))
+                    continue;
+                if (local_names.count(load->name) == 0 &&
+                    globals_.count(load->name) == 0)
+                    unsupported(function_, block.id, instruction.source,
+                                "built-in list function '" + load->name + "'");
+            }
+        }
 
         for (const ir::BasicBlock& block : function_.blocks) {
             bool non_phi_seen = false;
@@ -194,9 +218,16 @@ private:
                 } else {
                     non_phi_seen = true;
                 }
+                if (std::holds_alternative<ir::MakeList>(instruction.data))
+                    unsupported(function_, block.id, instruction.source, "list literal");
+                if (std::holds_alternative<ir::IndexGet>(instruction.data))
+                    unsupported(function_, block.id, instruction.source, "list indexing");
+                if (std::holds_alternative<ir::IndexSet>(instruction.data))
+                    unsupported(function_, block.id, instruction.source, "list mutation");
                 std::visit([&](const auto& data) {
                     using T = std::decay_t<decltype(data)>;
-                    if constexpr (!std::is_same_v<T, ir::StoreVariable>)
+                    if constexpr (!std::is_same_v<T, ir::StoreVariable> &&
+                                  !std::is_same_v<T, ir::IndexSet>)
                         add_value(data.result, values);
                     if constexpr (std::is_same_v<T, ir::LoadVariable>) {
                         (void)data;
@@ -213,7 +244,25 @@ private:
                         add_value(data.callee, values);
                         for (Value argument : data.arguments)
                             add_value(argument, values);
+                        const auto callee_name = loaded_names.find(data.callee.id);
+                        if (callee_name != loaded_names.end() &&
+                            (callee_name->second == "len" ||
+                             callee_name->second == "append") &&
+                            local_names.count(callee_name->second) == 0 &&
+                            globals_.count(callee_name->second) == 0)
+                            unsupported(function_, block.id, instruction.source,
+                                        "built-in list function '" +
+                                            callee_name->second + "'");
                         calls_.emplace_back(call_index++, &data);
+                    } else if constexpr (std::is_same_v<T, ir::MakeList>) {
+                        for (Value element : data.elements) add_value(element, values);
+                    } else if constexpr (std::is_same_v<T, ir::IndexGet>) {
+                        add_value(data.list, values);
+                        add_value(data.index, values);
+                    } else if constexpr (std::is_same_v<T, ir::IndexSet>) {
+                        add_value(data.list, values);
+                        add_value(data.index, values);
+                        add_value(data.source, values);
                     } else if constexpr (std::is_same_v<T, ir::Phi>) {
                         for (const auto& [predecessor, incoming] : data.incoming) {
                             add_value(incoming, values);
@@ -389,6 +438,12 @@ private:
                 emit_binary(out, data, instruction.source);
             } else if constexpr (std::is_same_v<T, ir::Call>) {
                 emit_call(out, data, instruction.source, call_index_for(block.id, index));
+            } else if constexpr (std::is_same_v<T, ir::MakeList>) {
+                unsupported(function_, block.id, instruction.source, "list literal");
+            } else if constexpr (std::is_same_v<T, ir::IndexGet>) {
+                unsupported(function_, block.id, instruction.source, "list indexing");
+            } else if constexpr (std::is_same_v<T, ir::IndexSet>) {
+                unsupported(function_, block.id, instruction.source, "list mutation");
             } else if constexpr (std::is_same_v<T, ir::MakeFunction>) {
                 emit_make_function(out, data, instruction.source);
             } else if constexpr (std::is_same_v<T, ir::Truthiness>) {
