@@ -20,6 +20,7 @@ IR_INTERPRETER_TEST_TARGET := build/ir_interpreter_tests
 IR_OPTIMIZER_TEST_TARGET := build/ir_optimizer_tests
 IR_BYTECODE_BACKEND_TEST_TARGET := build/ir_bytecode_backend_tests
 NATIVE_BACKEND_TEST_TARGET := build/native_backend_tests
+ENGINE_BENCHMARK_TARGET := build/engine_benchmark
 SEMANTIC_TEST_OBJECTS := \
 	build/tests/semantic_tests.o \
 	build/src/frontend.o \
@@ -57,8 +58,15 @@ NATIVE_BACKEND_TEST_OBJECTS := \
 	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
 	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES)) \
 	$(patsubst src/native/%.cpp,build/src/native/%.o,$(NATIVE_SOURCES))
+ENGINE_BENCHMARK_OBJECTS := \
+	build/benchmarks/engine_benchmark.o \
+	build/src/frontend.o \
+	build/src/backend.o \
+	$(patsubst src/semantic/%.cpp,build/src/semantic/%.o,$(SEMANTIC_SOURCES)) \
+	$(patsubst src/ir/%.cpp,build/src/ir/%.o,$(IR_SOURCES))
 
-.PHONY: all clean test
+.PHONY: all clean test benchmark benchmark-config
+BENCHMARK_ARGS ?=
 all: $(TARGET) $(NATIVE_RUNTIME_LIBRARY)
 
 $(TARGET): $(CPP_OBJECTS) | $(NATIVE_RUNTIME_LIBRARY)
@@ -88,6 +96,9 @@ $(IR_BYTECODE_BACKEND_TEST_TARGET): $(IR_BYTECODE_BACKEND_TEST_OBJECTS)
 $(NATIVE_BACKEND_TEST_TARGET): $(NATIVE_BACKEND_TEST_OBJECTS) | $(NATIVE_RUNTIME_LIBRARY)
 	$(CXX) $(CXXFLAGS) -Isrc $(NATIVE_BACKEND_TEST_OBJECTS) -o $@
 
+$(ENGINE_BENCHMARK_TARGET): $(ENGINE_BENCHMARK_OBJECTS)
+	$(CXX) $(CXXFLAGS) -Isrc $(ENGINE_BENCHMARK_OBJECTS) -o $@
+
 build/%.o: %.cpp src/frontend.hpp src/backend.hpp $(SEMANTIC_HEADERS) $(IR_HEADERS) $(NATIVE_HEADERS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Isrc -c $< -o $@
@@ -105,3 +116,9 @@ test: $(TARGET) $(NATIVE_RUNTIME_LIBRARY) $(SEMANTIC_TEST_TARGET) $(RUNTIME_TEST
 	./$(IR_OPTIMIZER_TEST_TARGET)
 	./$(IR_BYTECODE_BACKEND_TEST_TARGET)
 	./$(NATIVE_BACKEND_TEST_TARGET)
+
+benchmark-config:
+	@printf 'CXX=%s\nCXXFLAGS=%s\n' '$(CXX)' '$(CXXFLAGS)'
+
+benchmark: $(TARGET) $(NATIVE_RUNTIME_LIBRARY) $(ENGINE_BENCHMARK_TARGET)
+	python3 benchmarks/run_benchmarks.py $(BENCHMARK_ARGS)

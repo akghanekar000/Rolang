@@ -24,9 +24,12 @@ make
 ./build/rolang build-native examples/hello.rol -o hello
 ./build/rolang build-native examples/hello.rol -o hello-opt --opt
 make test
+make benchmark
 ```
 
 IR optimization transforms the compiler's intermediate representation before inspection or execution; it is not native machine-code optimization. The IR commands verify the lowered IR, and `--opt` runs the optimization pipeline before execution or inspection. Use `ir --opt` to inspect optimized IR, `run-ir --opt` to execute it in the direct IR interpreter, or `run-ir-vm --opt` to execute optimized IR after lowering it to VM bytecode. Without `--opt`, both execution commands use unoptimized IR. The optimizer preserves failing operations when folding could change runtime errors.
+
+`make benchmark` runs repeated, output-checked Rolang and equivalent C++ workloads, reports timing distributions and (on Linux) peak RSS, and does not use timing thresholds. See [the Phase 5A capability and performance baseline](docs/PHASE5A_CAPABILITY_AND_PERFORMANCE_BASELINE.md) for the current source-backed capability matrix, measured results, methodology, limitations, and next priorities.
 
 `run` continues to compile the AST directly to bytecode and execute it in the Rolange VM. `run-ir-vm` is a separate path: it lowers and verifies IR, converts IR temporaries to private VM variables, and runs the resulting bytecode in the same VM. Phi values are copied on the actual predecessor edge, including conditional edges and loop backedges. `run-ir` remains the direct IR interpreter path. `compile` continues to write a readable, versioned bytecode listing; it is not a serialized executable.
 
