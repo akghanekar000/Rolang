@@ -34,6 +34,7 @@ class CppCompilerTests(unittest.TestCase):
 
     def assert_native_differential(self, source, error=None, location=None):
         engines = {
+            "run": self.run_source(source, "run"),
             "run-ir": self.run_source(source, "run-ir"),
             "run-ir-vm": self.run_source(source, "run-ir-vm"),
         }
@@ -75,14 +76,22 @@ class CppCompilerTests(unittest.TestCase):
                 with self.subTest(engine=name):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr, "")
-                    self.assertEqual(result.stdout, engines["run-ir"].stdout)
+                    self.assertEqual(result.stdout, engines["run"].stdout)
             return
 
+        expected_output = engines["run"].stdout
         for name, result in engines.items():
             with self.subTest(engine=name):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, expected_output)
                 if location is not None:
+                    if isinstance(location, int):
+                        self.assertRegex(
+                            result.stderr,
+                            rf"(?:line {location}:\d+|\({location}:\d+\))",
+                        )
+                        continue
                     locations = (
                         location
                         if isinstance(location[0], tuple)
@@ -430,47 +439,122 @@ print(append(empty, "added"), empty)
                     self.assertIn(message, result.stderr)
                     self.assertRegex(result.stderr, rf"(?<!\d){line}[:(]")
 
-    def test_native_backend_rejects_lists_without_vm_fallback(self):
+    def test_native_differential_lists_and_aliasing(self):
+        self.assert_native_differential(
+            """\
+def identity(value):
+    return value
+empty = []
+numbers = [10, 20, 30]
+alias = numbers
+nested = [empty, [True, "mixed", None, numbers]]
+numbers[1] = 99
+append(alias, 40)
+returned = identity(numbers)
+print(empty, len(empty), not empty, not numbers)
+print(numbers, numbers[1], len(numbers), numbers == alias, numbers == [10, 99, 30, 40])
+print(nested, nested[1][3] == returned)
+print(returned == numbers, append(empty, 7), empty)
+"""
+        )
+
+    def test_native_differential_builtin_shadowing(self):
+        self.assert_native_differential(
+            """\
+def len(values):
+    return values[0]
+def append(left, right):
+    return left + right
+print(len([17]), append(20, 22))
+"""
+        )
+        self.assert_native_differential(
+            """\
+def count(values):
+    return 12
+def append_value(values, item):
+    append(values, item)
+    return 34
+def call_shadowed(len, append, values):
+    append(values, 5)
+    return len(values)
+items = []
+print(call_shadowed(count, append_value, items), items)
+"""
+        )
+
+    def test_native_differential_list_runtime_errors_and_cycles(self):
+        cases = (
+            ("values = [1]\nprint(values[-1])\n", "negative list index is not supported", 2),
+            ("values = [1]\nprint(values[0.0])\n", "list index must be Int64", 2),
+            ("values = [1]\nvalues[0.0] = 2\n", "list index must be Int64", 2),
+            ("values = [1]\nprint(values[1])\n", "list index out of range", 2),
+            ("values = [1]\nvalues[1] = 2\n", "list index out of range", 2),
+            ("print(len(1))\n", "len() argument must be a list", 1),
+            ("len()\n", "len() takes 1 argument, got 0", 1),
+            ("append(1, 2)\n", "append() first argument must be a list", 1),
+            ("append([], 1, 2)\n", "append() takes 2 arguments, got 3", 1),
+            ("append([])\n", "append() takes 2 arguments, got 1", 1),
+            ("values = []\nappend(values, values)\n", "list mutation would create a reference cycle", 2),
+            ("a = []\nb = [a]\nappend(a, b)\n", "list mutation would create a reference cycle", 3),
+            ("a = []\nb = [a]\nb[0] = b\n", "list mutation would create a reference cycle", 3),
+            ("a = []\nalias = a\nb = [alias]\nappend(a, b)\n", "list mutation would create a reference cycle", 4),
+        )
+        for source, message, line in cases:
+            with self.subTest(source=source):
+                self.assert_native_differential(source, message, line)
+
+    def test_native_reports_undefined_names_during_semantic_analysis(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "program.rol"
-            path.write_text("values = [1]\nprint(values[0])\n", encoding="utf-8")
-            for options in ([], ["--opt"]):
-                result = subprocess.run(
-                    [
-                        str(COMPILER),
-                        "build-native",
-                        str(path),
-                        "-o",
-                        str(Path(directory) / ("program-opt" if options else "program")),
-                        *options,
-                    ],
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("native backend does not support list literal", result.stderr)
-                self.assertIn("at 1:", result.stderr)
-
-            path.write_text(
-                "def size(values):\n    return len(values)\n",
-                encoding="utf-8",
-            )
+            path.write_text("print(missing)\n", encoding="utf-8")
             result = subprocess.run(
                 [
                     str(COMPILER),
                     "build-native",
                     str(path),
                     "-o",
-                    str(Path(directory) / "size"),
+                    str(Path(directory) / "program"),
                 ],
                 text=True,
                 capture_output=True,
                 check=False,
             )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("built-in list function 'len'", result.stderr)
-            self.assertIn("at 2:", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("semantic error[undefined-name]", result.stderr)
+        self.assertIn("undefined name 'missing'", result.stderr)
+        self.assertIn(":1:7:", result.stderr)
+
+    def test_native_backend_executes_lists_without_vm_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "program.rol"
+            path.write_text("values = [1]\nprint(values[0])\n", encoding="utf-8")
+            for options in ([], ["--opt"]):
+                executable = Path(directory) / (
+                    "program-opt" if options else "program"
+                )
+                result = subprocess.run(
+                    [
+                        str(COMPILER),
+                        "build-native",
+                        str(path),
+                        "-o",
+                        str(executable),
+                        *options,
+                    ],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                native = subprocess.run(
+                    [str(executable)],
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(native.returncode, 0, native.stderr)
+                self.assertEqual(native.stdout, "1\n")
 
     def test_run_ir_vm_preserves_runtime_errors_and_source_locations(self):
         source = "print(1 // 0)\n"

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,10 +24,15 @@ struct NativeFunctionObject {
         std::make_shared<rolang::Function>();
 };
 
+struct NativeListObject {
+    std::shared_ptr<rolang::List> value;
+};
+
 struct RuntimeState {
     std::uint64_t steps = 0;
     std::uint64_t call_depth = 0;
     std::vector<std::unique_ptr<std::string>> strings;
+    std::vector<std::unique_ptr<NativeListObject>> lists;
     std::vector<std::unique_ptr<NativeFunctionObject>> functions;
 
     std::string* own_string(std::string value) {
@@ -44,6 +50,22 @@ struct RuntimeState {
         NativeFunctionObject* pointer = allocation.get();
         functions.push_back(std::move(allocation));
         return pointer;
+    }
+
+    NativeListObject* own_list(std::shared_ptr<rolang::List> value) {
+        if (!value) throw std::runtime_error("list value is invalid");
+        auto allocation = std::make_unique<NativeListObject>();
+        allocation->value = std::move(value);
+        NativeListObject* pointer = allocation.get();
+        lists.push_back(std::move(allocation));
+        return pointer;
+    }
+
+    NativeFunctionObject* find_function(
+        const std::shared_ptr<rolang::Function>& identity) const {
+        for (const auto& function : functions)
+            if (function->identity == identity) return function.get();
+        return nullptr;
     }
 };
 
@@ -80,6 +102,11 @@ NativeFunctionObject* function_object(const NativeValue& value) {
         static_cast<std::uintptr_t>(value.payload));
 }
 
+NativeListObject* list_object(const NativeValue& value) {
+    return reinterpret_cast<NativeListObject*>(
+        static_cast<std::uintptr_t>(value.payload));
+}
+
 rolang::Value to_value(const NativeValue& value) {
     switch (tag(value)) {
         case NativeTag::Null:
@@ -100,6 +127,12 @@ rolang::Value to_value(const NativeValue& value) {
             if (!string) throw std::runtime_error("invalid native string value");
             return rolang::Value::string(*string);
         }
+        case NativeTag::List: {
+            NativeListObject* list = list_object(value);
+            if (!list || !list->value)
+                throw std::runtime_error("list value is invalid");
+            return rolang::Value::list(list->value);
+        }
         case NativeTag::Function: {
             NativeFunctionObject* function = function_object(value);
             if (!function) throw std::runtime_error("function value is invalid");
@@ -107,6 +140,10 @@ rolang::Value to_value(const NativeValue& value) {
         }
         case NativeTag::BuiltinPrint:
             return rolang::Value::builtin_print();
+        case NativeTag::BuiltinLen:
+            return rolang::Value::builtin_len();
+        case NativeTag::BuiltinAppend:
+            return rolang::Value::builtin_append();
         case NativeTag::Uninitialized:
             throw std::runtime_error("uninitialized native value");
     }
@@ -139,14 +176,36 @@ void from_value(NativeValue* result, const rolang::Value& value) {
             result->payload = reinterpret_cast<std::uintptr_t>(string);
             return;
         }
-        case rolang::ValueType::List:
-            throw std::runtime_error("native operation unexpectedly produced a list");
-        case rolang::ValueType::Function:
-            throw std::runtime_error(
-                "native operation unexpectedly produced a function");
+        case rolang::ValueType::List: {
+            result->tag = static_cast<std::uint64_t>(NativeTag::List);
+            auto* list = runtime_state().own_list(*value.get_list());
+            result->payload = reinterpret_cast<std::uintptr_t>(list);
+            return;
+        }
+        case rolang::ValueType::Function: {
+            NativeFunctionObject* function =
+                runtime_state().find_function(*value.get_function());
+            if (!function)
+                throw std::runtime_error(
+                    "native operation produced an unknown function");
+            result->tag = static_cast<std::uint64_t>(NativeTag::Function);
+            result->payload = reinterpret_cast<std::uintptr_t>(function);
+            return;
+        }
         case rolang::ValueType::BuiltinFunction:
-            throw std::runtime_error(
-                "native operation unexpectedly produced a builtin");
+            result->payload = 0;
+            switch (value.get_builtin()->kind) {
+                case rolang::BuiltinKind::Print:
+                    result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinPrint);
+                    return;
+                case rolang::BuiltinKind::Len:
+                    result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinLen);
+                    return;
+                case rolang::BuiltinKind::Append:
+                    result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinAppend);
+                    return;
+            }
+            throw std::runtime_error("native operation produced an unknown builtin");
     }
     throw std::runtime_error("native operation produced an unknown value");
 }
@@ -196,6 +255,12 @@ extern "C" void rolang_native_load(NativeValue* result,
     } else if (std::strcmp(name, "print") == 0) {
         result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinPrint);
         result->payload = 0;
+    } else if (std::strcmp(name, "len") == 0) {
+        result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinLen);
+        result->payload = 0;
+    } else if (std::strcmp(name, "append") == 0) {
+        result->tag = static_cast<std::uint64_t>(NativeTag::BuiltinAppend);
+        result->payload = 0;
     } else {
         fail("undefined name '" + std::string(name) + "'", line, column);
     }
@@ -207,6 +272,44 @@ extern "C" void rolang_native_string(NativeValue* result, const char* bytes,
     auto* string = runtime_state().own_string(
         std::string(bytes, static_cast<std::size_t>(length)));
     result->payload = reinterpret_cast<std::uintptr_t>(string);
+}
+
+extern "C" void rolang_native_make_list(NativeValue* result,
+                                         const NativeValue* elements,
+                                         std::uint64_t count, int line,
+                                         int column) {
+    evaluate_at_source(line, column, [&] {
+        if (count != 0 && !elements)
+            throw std::runtime_error("list element storage is invalid");
+        if (count > static_cast<std::uint64_t>(
+                        std::numeric_limits<std::size_t>::max()))
+            throw std::runtime_error("list literal exceeds native size limit");
+        std::vector<rolang::Value> values;
+        values.reserve(static_cast<std::size_t>(count));
+        for (std::uint64_t index = 0; index < count; ++index)
+            values.push_back(to_value(elements[index]));
+        from_value(result, rolang::Value::list(std::move(values)));
+    });
+}
+
+extern "C" void rolang_native_index_get(NativeValue* result,
+                                        const NativeValue* list,
+                                        const NativeValue* index, int line,
+                                        int column) {
+    evaluate_at_source(line, column, [&] {
+        from_value(result, rolang::ValueOperations::list_get(
+                               to_value(*list), to_value(*index)));
+    });
+}
+
+extern "C" void rolang_native_index_set(const NativeValue* list,
+                                        const NativeValue* index,
+                                        const NativeValue* value, int line,
+                                        int column) {
+    evaluate_at_source(line, column, [&] {
+        rolang::ValueOperations::list_set(
+            to_value(*list), to_value(*index), to_value(*value));
+    });
 }
 
 extern "C" void rolang_native_make_function(NativeValue* result,
@@ -263,6 +366,27 @@ extern "C" void rolang_native_call(NativeValue* result,
         });
         result->tag = static_cast<std::uint64_t>(NativeTag::Null);
         result->payload = 0;
+        return;
+    }
+    if (tag(*callee) == NativeTag::BuiltinLen ||
+        tag(*callee) == NativeTag::BuiltinAppend) {
+        const bool is_len = tag(*callee) == NativeTag::BuiltinLen;
+        const std::uint64_t expected = is_len ? 1 : 2;
+        if (count != expected)
+            fail(std::string(is_len ? "len() takes 1 argument, got "
+                                    : "append() takes 2 arguments, got ") +
+                     std::to_string(count),
+                 line, column);
+        evaluate_at_source(line, column, [&] {
+            if (is_len) {
+                from_value(result, rolang::ValueOperations::list_length(
+                                       to_value(arguments[0])));
+            } else {
+                from_value(result, rolang::ValueOperations::list_append(
+                                       to_value(arguments[0]),
+                                       to_value(arguments[1])));
+            }
+        });
         return;
     }
     if (tag(*callee) != NativeTag::Function)

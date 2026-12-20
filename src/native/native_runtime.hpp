@@ -11,8 +11,11 @@ enum class NativeTag : std::uint64_t {
     Float64,
     Boolean,
     String,
+    List,
     Function,
-    BuiltinPrint
+    BuiltinPrint,
+    BuiltinLen,
+    BuiltinAppend
 };
 
 struct NativeValue {
@@ -36,6 +39,12 @@ void rolang_native_load(NativeValue* result, const NativeValue* local,
                         int line, int column);
 void rolang_native_string(NativeValue* result, const char* bytes,
                           std::uint64_t length);
+void rolang_native_make_list(NativeValue* result, const NativeValue* elements,
+                             std::uint64_t count, int line, int column);
+void rolang_native_index_get(NativeValue* result, const NativeValue* list,
+                             const NativeValue* index, int line, int column);
+void rolang_native_index_set(const NativeValue* list, const NativeValue* index,
+                             const NativeValue* value, int line, int column);
 void rolang_native_make_function(NativeValue* result, NativeFunction function,
                                  const char* name);
 void rolang_native_unary(NativeValue* result, const NativeValue* operand,

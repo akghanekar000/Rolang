@@ -96,6 +96,8 @@ struct FrameLayout {
     std::map<std::string, std::int64_t> locals;
     std::map<std::pair<BlockId, BlockId>, std::vector<std::int64_t>> phi_staging;
     std::map<std::size_t, std::vector<std::int64_t>> call_arguments;
+    std::map<std::pair<BlockId, std::size_t>, std::vector<std::int64_t>>
+        list_elements;
     std::int64_t out_pointer = 0;
     std::int64_t args_pointer = 0;
     std::int64_t argument_count = 0;
@@ -181,29 +183,15 @@ private:
         std::set<std::string> local_names(function_.parameters.begin(),
                                           function_.parameters.end());
         std::set<std::pair<BlockId, BlockId>> phi_edges;
-        std::unordered_map<TemporaryId, std::string> loaded_names;
         std::size_t call_index = 0;
 
         for (const ir::BasicBlock& block : function_.blocks) {
             for (const ir::Instruction& instruction : block.instructions) {
-                if (const auto* load = std::get_if<ir::LoadVariable>(&instruction.data))
-                    loaded_names[load->result.id] = load->name;
                 if (!function_.module_entry) {
                     if (const auto* store =
                             std::get_if<ir::StoreVariable>(&instruction.data))
                         local_names.insert(store->name);
                 }
-            }
-        }
-        for (const ir::BasicBlock& block : function_.blocks) {
-            for (const ir::Instruction& instruction : block.instructions) {
-                const auto* load = std::get_if<ir::LoadVariable>(&instruction.data);
-                if (!load || (load->name != "len" && load->name != "append"))
-                    continue;
-                if (local_names.count(load->name) == 0 &&
-                    globals_.count(load->name) == 0)
-                    unsupported(function_, block.id, instruction.source,
-                                "built-in list function '" + load->name + "'");
             }
         }
 
@@ -218,12 +206,6 @@ private:
                 } else {
                     non_phi_seen = true;
                 }
-                if (std::holds_alternative<ir::MakeList>(instruction.data))
-                    unsupported(function_, block.id, instruction.source, "list literal");
-                if (std::holds_alternative<ir::IndexGet>(instruction.data))
-                    unsupported(function_, block.id, instruction.source, "list indexing");
-                if (std::holds_alternative<ir::IndexSet>(instruction.data))
-                    unsupported(function_, block.id, instruction.source, "list mutation");
                 std::visit([&](const auto& data) {
                     using T = std::decay_t<decltype(data)>;
                     if constexpr (!std::is_same_v<T, ir::StoreVariable> &&
@@ -244,15 +226,6 @@ private:
                         add_value(data.callee, values);
                         for (Value argument : data.arguments)
                             add_value(argument, values);
-                        const auto callee_name = loaded_names.find(data.callee.id);
-                        if (callee_name != loaded_names.end() &&
-                            (callee_name->second == "len" ||
-                             callee_name->second == "append") &&
-                            local_names.count(callee_name->second) == 0 &&
-                            globals_.count(callee_name->second) == 0)
-                            unsupported(function_, block.id, instruction.source,
-                                        "built-in list function '" +
-                                            callee_name->second + "'");
                         calls_.emplace_back(call_index++, &data);
                     } else if constexpr (std::is_same_v<T, ir::MakeList>) {
                         for (Value element : data.elements) add_value(element, values);
@@ -311,6 +284,19 @@ private:
             for (std::size_t argument = call->arguments.size(); argument > 0;
                  --argument)
                 slots[argument - 1] = allocate_slot(slot_count);
+        }
+        for (const ir::BasicBlock& block : function_.blocks) {
+            for (std::size_t index = 0; index < block.instructions.size(); ++index) {
+                const auto* list =
+                    std::get_if<ir::MakeList>(&block.instructions[index].data);
+                if (!list) continue;
+                std::vector<std::int64_t>& slots =
+                    layout_.list_elements[{block.id, index}];
+                slots.resize(list->elements.size());
+                for (std::size_t element = list->elements.size(); element > 0;
+                     --element)
+                    slots[element - 1] = allocate_slot(slot_count);
+            }
         }
         if (slot_count > static_cast<std::size_t>(max_displacement / 16))
             throw std::runtime_error("native function frame exceeds x86-64 limit");
@@ -439,11 +425,11 @@ private:
             } else if constexpr (std::is_same_v<T, ir::Call>) {
                 emit_call(out, data, instruction.source, call_index_for(block.id, index));
             } else if constexpr (std::is_same_v<T, ir::MakeList>) {
-                unsupported(function_, block.id, instruction.source, "list literal");
+                emit_make_list(out, data, instruction.source, block.id, index);
             } else if constexpr (std::is_same_v<T, ir::IndexGet>) {
-                unsupported(function_, block.id, instruction.source, "list indexing");
+                emit_index_get(out, data, instruction.source);
             } else if constexpr (std::is_same_v<T, ir::IndexSet>) {
-                unsupported(function_, block.id, instruction.source, "list mutation");
+                emit_index_set(out, data, instruction.source);
             } else if constexpr (std::is_same_v<T, ir::MakeFunction>) {
                 emit_make_function(out, data, instruction.source);
             } else if constexpr (std::is_same_v<T, ir::Truthiness>) {
@@ -558,6 +544,44 @@ private:
             << "\tmovl $" << source.line << ", %r8d\n"
             << "\tmovl $" << source.column << ", %r9d\n"
             << "\tcall rolang_native_call@PLT\n";
+    }
+
+    void emit_make_list(std::ostream& out, const ir::MakeList& list,
+                        SourceLocation source, BlockId block,
+                        std::size_t instruction) {
+        const auto& elements =
+            layout_.list_elements.at({block, instruction});
+        for (std::size_t index = 0; index < list.elements.size(); ++index)
+            emit_copy(out, temporary(list.elements[index]), elements[index]);
+        out << "\tleaq " << temporary(list.result) << "(%rbp), %rdi\n";
+        if (elements.empty())
+            out << "\txorl %esi, %esi\n";
+        else
+            out << "\tleaq " << elements.front() << "(%rbp), %rsi\n";
+        out << "\tmovq $" << list.elements.size() << ", %rdx\n"
+            << "\tmovl $" << source.line << ", %ecx\n"
+            << "\tmovl $" << source.column << ", %r8d\n"
+            << "\tcall rolang_native_make_list@PLT\n";
+    }
+
+    void emit_index_get(std::ostream& out, const ir::IndexGet& operation,
+                        SourceLocation source) {
+        out << "\tleaq " << temporary(operation.result) << "(%rbp), %rdi\n"
+            << "\tleaq " << temporary(operation.list) << "(%rbp), %rsi\n"
+            << "\tleaq " << temporary(operation.index) << "(%rbp), %rdx\n"
+            << "\tmovl $" << source.line << ", %ecx\n"
+            << "\tmovl $" << source.column << ", %r8d\n"
+            << "\tcall rolang_native_index_get@PLT\n";
+    }
+
+    void emit_index_set(std::ostream& out, const ir::IndexSet& operation,
+                        SourceLocation source) {
+        out << "\tleaq " << temporary(operation.list) << "(%rbp), %rdi\n"
+            << "\tleaq " << temporary(operation.index) << "(%rbp), %rsi\n"
+            << "\tleaq " << temporary(operation.source) << "(%rbp), %rdx\n"
+            << "\tmovl $" << source.line << ", %ecx\n"
+            << "\tmovl $" << source.column << ", %r8d\n"
+            << "\tcall rolang_native_index_set@PLT\n";
     }
 
     void emit_global_store(std::ostream& out, std::int64_t source,

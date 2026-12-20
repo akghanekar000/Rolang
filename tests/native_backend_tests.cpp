@@ -76,6 +76,52 @@ void test_runtime_owns_copied_strings_and_functions() {
             "runtime reset invalidated a live string or function");
 }
 
+void test_runtime_owns_shared_list_values() {
+    using namespace rolang::native;
+    rolang_native_reset();
+
+    NativeValue empty;
+    rolang_native_make_list(&empty, nullptr, 0, 1, 1);
+    NativeValue alias = empty;
+    NativeValue value{static_cast<std::uint64_t>(NativeTag::Int64), 42};
+    NativeValue append{static_cast<std::uint64_t>(NativeTag::BuiltinAppend), 0};
+    NativeValue append_arguments[] = {empty, value};
+    NativeValue append_result;
+    rolang_native_call(&append_result, &append, append_arguments, 2, 1, 1);
+    require(append_result.tag == static_cast<std::uint64_t>(NativeTag::Null),
+            "native append did not return None");
+
+    NativeValue length{static_cast<std::uint64_t>(NativeTag::BuiltinLen), 0};
+    NativeValue length_result;
+    rolang_native_call(&length_result, &length, &alias, 1, 1, 1);
+    require(length_result.tag == static_cast<std::uint64_t>(NativeTag::Int64) &&
+                length_result.payload == 1,
+            "native list aliases did not preserve shared mutation");
+
+    NativeValue index{static_cast<std::uint64_t>(NativeTag::Int64), 0};
+    NativeValue item;
+    rolang_native_index_get(&item, &alias, &index, 1, 1);
+    require(item.tag == static_cast<std::uint64_t>(NativeTag::Int64) &&
+                item.payload == 42,
+            "native list indexing returned the wrong value");
+
+    NativeValue function;
+    rolang_native_make_function(&function, return_first_argument, "identity");
+    NativeValue function_list;
+    rolang_native_make_list(&function_list, &function, 1, 1, 1);
+    NativeValue retrieved_function;
+    rolang_native_index_get(&retrieved_function, &function_list, &index, 1, 1);
+    NativeValue returned;
+    rolang_native_call(&returned, &retrieved_function, &value, 1, 1, 1);
+    require(returned.tag == value.tag && returned.payload == value.payload,
+            "native list did not preserve a function value");
+
+    rolang_native_reset();
+    rolang_native_call(&length_result, &length, &alias, 1, 1, 1);
+    require(length_result.payload == 1,
+            "runtime reset invalidated a copied native list");
+}
+
 void test_target_detection() {
     const rolang::native::TargetInfo target = rolang::native::detect_target();
     require(target.triple == "x86_64-linux-gnu",
@@ -284,6 +330,48 @@ void test_cross_dependent_phi_copies_execute_correctly() {
     }
 }
 
+void test_list_program_executes_in_native_backend() {
+    const std::string source =
+        "def identity(value):\n"
+        "    return value\n"
+        "empty = []\n"
+        "numbers = [10, 20, 30]\n"
+        "alias = numbers\n"
+        "nested = [empty, [True, \"mixed\", None, numbers]]\n"
+        "numbers[1] = 99\n"
+        "append(alias, 40)\n"
+        "returned = identity(numbers)\n"
+        "print(empty, len(empty), not empty, not numbers)\n"
+        "print(numbers, numbers[1], len(numbers), numbers == alias, "
+        "numbers == [10, 99, 30, 40])\n"
+        "print(nested, nested[1][3] == returned)\n"
+        "print(returned == numbers, append(empty, 7), empty)\n";
+    TemporaryDirectory temporary;
+    for (const bool optimize : {false, true}) {
+        const auto prepared =
+            rolang::ir::prepare_source(source, "native_lists_test.rol", optimize);
+        require(prepared.success(),
+                prepared.diagnostics.empty()
+                    ? "native list test source did not prepare"
+                    : prepared.diagnostics.front());
+        const std::filesystem::path executable =
+            temporary.path() /
+            (optimize ? "lists-optimized" : "lists-unoptimized");
+        rolang::native::build_executable(*prepared.module, executable.string());
+        const ProcessResult result = run_executable(executable);
+        require(result.status == 0,
+                "native list executable exited with status " +
+                    std::to_string(result.status) + ": " + result.output);
+        require(result.output ==
+                    "[] 0 True False\n"
+                    "[10, 99, 30, 40] 99 4 True False\n"
+                    "[[], [True, \"mixed\", None, [10, 99, 30, 40]]] True\n"
+                    "True None [7]\n",
+                "native list executable produced unexpected output: " +
+                    result.output);
+    }
+}
+
 void test_invalid_ir_is_rejected_before_emission() {
     auto prepared =
         rolang::ir::prepare_source("print(1)\n", "invalid_ir_test.rol");
@@ -306,8 +394,10 @@ int main() {
     try {
         test_target_detection();
         test_runtime_owns_copied_strings_and_functions();
+        test_runtime_owns_shared_list_values();
         test_assembly_for_functions_and_branches();
         test_cross_dependent_phi_copies_execute_correctly();
+        test_list_program_executes_in_native_backend();
         test_invalid_ir_is_rejected_before_emission();
         std::cout << "native backend tests passed\n";
         return 0;
